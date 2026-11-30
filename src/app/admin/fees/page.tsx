@@ -46,8 +46,10 @@ interface Member {
   sport: string;
   program: string;
   paidTill: string | null;
+  dueOn: string | null;
   nextStart: string;
   daysLeft: number | null;
+  daysToDue: number | null;
   state: FeeState;
   monthlyFee: number;
   planFees: Record<number, number>;
@@ -84,12 +86,22 @@ const rupees = (n: number) => `₹${n.toLocaleString("en-IN")}`;
 
 function statusOf(m: Member): { label: string; color: "error" | "warning" | "success" | "info" | "default" } {
   switch (m.state) {
-    case "overdue":
-      return { label: `Overdue ${Math.abs(m.daysLeft || 0)} day${Math.abs(m.daysLeft || 0) === 1 ? "" : "s"} · since ${fmtDate(m.paidTill)}`, color: "error" };
+    case "overdue": {
+      const late = Math.abs(m.daysToDue || 0);
+      return { label: `Overdue ${late} day${late === 1 ? "" : "s"} · was due ${fmtDate(m.dueOn)}`, color: "error" };
+    }
     case "lapsed":
       return { label: `No payment since ${fmtDate(m.paidTill)}`, color: "default" };
     case "due_soon":
-      return { label: m.daysLeft === 0 ? "Due today" : `Due in ${m.daysLeft} day${m.daysLeft === 1 ? "" : "s"} · ${fmtDate(m.paidTill)}`, color: "warning" };
+      return {
+        label:
+          m.daysToDue === 0
+            ? `Due today · ${fmtDate(m.dueOn)}`
+            : m.daysToDue === 1
+              ? `Due tomorrow · ${fmtDate(m.dueOn)}`
+              : `Due in ${m.daysToDue} days · ${fmtDate(m.dueOn)}`,
+        color: "warning",
+      };
     case "awaiting_verification":
       return { label: "Paid online — verify in Payments", color: "info" };
     case "never_paid":
@@ -106,9 +118,11 @@ function reminderText(m: Member, clubName = "Sathiyan Sports"): string {
   const greeting = m.champType === "kids" ? "Hi" : `Hi ${first}`;
   const when =
     m.state === "overdue"
-      ? `was due on ${fmtDate(m.paidTill)}`
+      ? `was due on ${fmtDate(m.dueOn)}`
       : m.state === "due_soon"
-        ? `is due on ${fmtDate(m.paidTill)}`
+        ? m.daysToDue === 0
+          ? "is due today"
+          : `is due on ${fmtDate(m.dueOn)}`
         : "is pending";
   return `${greeting}, a friendly reminder from ${clubName} 🏸⚽\n\n${whose[0].toUpperCase() + whose.slice(1)} ${what} of ${rupees(m.monthlyFee)}/month ${when}.\n\nPay easily by UPI here:\n${m.payLink}\n\nThank you!`;
 }

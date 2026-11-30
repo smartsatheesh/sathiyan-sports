@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import { readJson } from "@/app/lib/fetchJson";
 import {
   Alert,
   Box,
@@ -55,7 +56,7 @@ export default function CoachChat({ open, onClose, planId, initial, onPlanChange
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message }),
       });
-      const data = await res.json();
+      const data = await readJson(res, "Could not reach the coach");
       if (!data.success) throw new Error(data.error);
       setMessages((m) => [
         ...m,

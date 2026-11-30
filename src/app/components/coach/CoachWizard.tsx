@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { readJson } from "@/app/lib/fetchJson";
 import {
   Alert,
   Box,
@@ -65,7 +66,7 @@ export default function CoachWizard({ onCreated, onCancel, defaults }: Props) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...answers, notes }),
       });
-      const data = await res.json();
+      const data = await readJson(res);
       if (!data.success) throw new Error(data.error);
       onCreated(data.id);
     } catch (e: any) {

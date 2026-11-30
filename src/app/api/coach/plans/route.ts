@@ -7,7 +7,7 @@ import { CoachLimitError, createPlan, parseInputs } from '@/app/lib/coach.server
 import { AIUnavailableError } from '@/app/lib/gemini.server';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 60; // plan generation can take a while
+export const maxDuration = 120; // plan generation can take a while (Cloud Run timeout is 120 s)
 
 // GET: my plans (newest first). Staff can pass ?all=1 to see every member's recent plans.
 export async function GET(request: NextRequest) {

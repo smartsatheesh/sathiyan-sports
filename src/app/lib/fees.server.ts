@@ -51,8 +51,11 @@ export interface FeeMember {
   program: string;
   gender: string;
   paidTill: string | null;
+  /** "YYYY-MM-DD" the next fee is due: the day after paid-till (fees run 1st to month end, so usually the 1st) */
+  dueOn: string | null;
   nextStart: string; // "YYYY-MM-DD" the next period would start on by default
-  daysLeft: number | null; // negative = days overdue
+  daysLeft: number | null; // days until paid-till (negative = past)
+  daysToDue: number | null; // days until the due date (negative = days overdue)
   state: FeeState;
   monthlyFee: number;
   planFees: Record<number, number>; // months -> price
@@ -162,13 +165,16 @@ export async function getFeeBoard(club: string = DEFAULT_CLUB): Promise<{ member
     // compare calendar days, so older periods saved at UTC midnight still count exactly
     const paidTill: Date | null = paid?.paidTill ? getISTDayStart(new Date(paid.paidTill)) : null;
     const daysLeft = paidTill ? Math.round((paidTill.getTime() - today.getTime()) / DAY) : null;
+    // The fee is due the day after the paid period ends (the 1st for calendar-month periods):
+    // "due today" on the 1st, overdue from the 2nd
+    const daysToDue = daysLeft === null ? null : daysLeft + 1;
 
     let state: FeeState;
     if (awaitingUsers.has(id)) state = "awaiting_verification";
     else if (!paidTill) state = "never_paid";
-    else if (daysLeft! < -LAPSED_AFTER_DAYS) state = "lapsed";
-    else if (daysLeft! < 0) state = "overdue";
-    else if (daysLeft! <= DUE_SOON_DAYS) state = "due_soon";
+    else if (daysToDue! < -LAPSED_AFTER_DAYS) state = "lapsed";
+    else if (daysToDue! < 0) state = "overdue";
+    else if (daysToDue! <= DUE_SOON_DAYS) state = "due_soon";
     else state = "paid";
 
     return {
@@ -181,8 +187,10 @@ export async function getFeeBoard(club: string = DEFAULT_CLUB): Promise<{ member
       program: programFor(settings, u).name,
       gender: u.gender || "",
       paidTill: paidTill ? paidTill.toISOString() : null,
+      dueOn: paidTill ? toISTDateString(new Date(paidTill.getTime() + DAY)) : null,
       nextStart: toISTDateString(nextPeriodStart(paidTill)),
       daysLeft,
+      daysToDue,
       state,
       monthlyFee: feeFor(settings, u, 1),
       planFees: { 1: feeFor(settings, u, 1), 3: feeFor(settings, u, 3), 6: feeFor(settings, u, 6), 12: feeFor(settings, u, 12) },
@@ -344,14 +352,22 @@ export async function editFeePeriod(opts: {
   checkRange(start, end);
   if (!Number.isFinite(opts.amount) || opts.amount < 0) throw new PaymentError("Amount must be 0 or more");
 
-  sub.startDate = start;
-  sub.endDate = end;
-  sub.nextDueDate = end;
-  sub.amount = opts.amount;
-  sub.paymentMethod = opts.method === "upi" ? "UPI" : "Cash";
-  if (opts.paidOn) sub.lastPaymentDate = parseDay(opts.paidOn, "Payment date");
-  sub.notes = `${sub.notes ? `${sub.notes}. ` : ""}Edited by ${opts.adminName} on ${toISTDateString(new Date())}`;
-  await sub.save();
+  // Older periods predate some schema rules (no subscriptionPeriodId, odd legacy values), so a
+  // full-document save would fail validation on fields the admin never touched. Update only the
+  // fields being corrected, and fill in a missing subscriptionPeriodId while we are here.
+  const $set: Record<string, any> = {
+    startDate: start,
+    endDate: end,
+    nextDueDate: end,
+    amount: opts.amount,
+    paymentMethod: opts.method === "upi" ? "UPI" : "Cash",
+    notes: `${sub.notes ? `${sub.notes}. ` : ""}Edited by ${opts.adminName} on ${toISTDateString(new Date())}`,
+    updatedAt: new Date(),
+  };
+  if (opts.paidOn) $set.lastPaymentDate = parseDay(opts.paidOn, "Payment date");
+  if (!sub.subscriptionPeriodId) $set.subscriptionPeriodId = `legacy-${sub._id}`;
+  await (Subscription.updateOne as any)({ _id: sub._id }, { $set });
+  Object.assign(sub, $set);
 
   await (Payment.updateMany as any)(
     { kind: "subscription", refId: sub._id, status: "confirmed" },

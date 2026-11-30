@@ -155,6 +155,7 @@ export async function decidePayment(paymentId: string, action: "confirm" | "reje
     } else if (payment.kind === "subscription") {
       const sub = await (Subscription.findById as any)(refId);
       if (!sub) throw new PaymentError("Subscription no longer exists", 404);
+      if (!sub.subscriptionPeriodId) sub.subscriptionPeriodId = `legacy-${sub._id}`; // older periods predate the field
       sub.paymentStatus = "Paid";
       sub.status = "active";
       sub.paymentMethod = "UPI";

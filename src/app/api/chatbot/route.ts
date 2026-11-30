@@ -4,6 +4,12 @@ import { POST as createBookingRoute } from '../bookings/simple-create/route';
 import { getSiteSettings } from '@/app/lib/settings.server';
 import { calculateBookingPrice, courtPriceLabel, type SiteSettings } from '@/app/lib/pricing';
 
+export const maxDuration = 120; // Gemini retries must finish inside Cloud Run's 120 s limit
+
+// Flash first, then the fallbacks when it is overloaded
+const CHAT_MODELS = Array.from(new Set([process.env.GEMINI_MODEL || 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-lite-latest']));
+const CHAT_TIMEOUT_MS = 30_000;
+
 // Sports the chatbot can book directly (Functions & Events uses session-based durations
 // and tournament registration has its own flow, so both are kept out of scope here).
 const BOOKABLE_SPORTS = ['Cricket', 'Football', 'Shuttle Badminton', 'Body Zorb'] as const;
@@ -271,22 +277,38 @@ export async function POST(request: NextRequest) {
     }
 
     const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({
-      model: 'gemini-flash-latest',
-      systemInstruction: buildFacilityContext(await getSiteSettings()),
-      tools: [BOOK_SLOT_TOOL],
-    });
-
+    const systemInstruction = buildFacilityContext(await getSiteSettings());
     const trimmedHistory = history
       .filter((turn) => turn && (turn.role === 'user' || turn.role === 'model') && typeof turn.text === 'string')
       .slice(-MAX_HISTORY_TURNS);
 
-    const chat = model.startChat({
-      history: trimmedHistory.map((turn): Content => ({ role: turn.role, parts: [{ text: turn.text }] })),
-      generationConfig: { temperature: 0.5, maxOutputTokens: 500 },
-    });
-
-    let result = await chat.sendMessage(message);
+    // The default Flash model is sometimes overloaded (503 "high demand"): try the fallbacks
+    // before giving up, each with its own timeout so the request never hits the platform limit
+    let chat: ReturnType<ReturnType<typeof genAI.getGenerativeModel>['startChat']> | null = null;
+    let result: Awaited<ReturnType<NonNullable<typeof chat>['sendMessage']>> | null = null;
+    let lastError: unknown = null;
+    for (const modelName of CHAT_MODELS) {
+      const model = genAI.getGenerativeModel(
+        { model: modelName, systemInstruction, tools: [BOOK_SLOT_TOOL] },
+        { timeout: CHAT_TIMEOUT_MS, baseUrl: process.env.GEMINI_BASE_URL || undefined }
+      );
+      const attempt = model.startChat({
+        history: trimmedHistory.map((turn): Content => ({ role: turn.role, parts: [{ text: turn.text }] })),
+        generationConfig: { temperature: 0.5, maxOutputTokens: 500 },
+      });
+      try {
+        result = await attempt.sendMessage(message);
+        chat = attempt;
+        break;
+      } catch (err: any) {
+        lastError = err;
+        const status = err?.status ?? err?.response?.status;
+        const retryable = [429, 500, 502, 503, 504].includes(Number(status)) || /high demand|overloaded|unavailable|fetch failed|timeout|timed out/i.test(String(err?.message || err));
+        if (!retryable) throw err;
+        console.warn(`Chatbot: ${modelName} failed (${String(err?.message || err).slice(0, 120)}); trying the next model`);
+      }
+    }
+    if (!chat || !result) throw lastError;
     let rounds = 0;
 
     while (rounds < MAX_TOOL_ROUNDS) {

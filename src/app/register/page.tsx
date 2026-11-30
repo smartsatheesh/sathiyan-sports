@@ -340,11 +340,6 @@ export default function RegisterPage() {
       errors.selectedCourt = 'Please select a court for Shuttle Badminton';
     }
 
-    // Check court availability before submission for Shuttle Badminton
-    if (formData.preferredSport === "Shuttle Badminton" && courtAvailability && !courtAvailability.canBook) {
-      errors.selectedCourt = 'Selected court is not available for the chosen time slot. Please select a different court or time slot.';
-    }
-
     // If there are field errors, set them and scroll to first error
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
@@ -739,7 +734,8 @@ export default function RegisterPage() {
               value={formData.preferredSport}
               label="Preferred Sport"
               onChange={(e) => {
-                setFormData({ ...formData, preferredSport: e.target.value });
+                // the coaching programme follows the sport until the member picks one themselves
+                setFormData({ ...formData, preferredSport: e.target.value, coachingProgram: "" });
                 setCourtAvailability(null);
                 if (fieldErrors.preferredSport) {
                   const newErrors = { ...fieldErrors };
@@ -816,27 +812,27 @@ export default function RegisterPage() {
 
               {availabilityMessage && (
                 <Box sx={{ mb: 2 }}>
-                  <Alert 
-                    severity={courtAvailability?.canBook ? "success" : "warning"} 
+                  <Alert
+                    severity={courtAvailability?.availableCourts?.some((c: any) => c.available) ? "success" : "info"}
                     sx={{ mb: 1 }}
                   >
                     {availabilityMessage}
                   </Alert>
-                  
-                  {courtAvailability?.availableCourts && (
+
+                  {courtAvailability?.availableCourts?.length > 0 && (
                     <Box sx={{ mt: 1 }}>
-                      <Typography variant="caption" fontWeight="bold">Court Status:</Typography>
+                      <Typography variant="caption" fontWeight="bold">Members training at this time:</Typography>
                       {courtAvailability.availableCourts.map((court: any) => (
                         <Box key={court.court} sx={{ display: 'flex', justifyContent: 'space-between', mt: 0.5 }}>
                           <Typography variant="caption">
                             Court {court.court}:
                           </Typography>
-                          <Typography 
-                            variant="caption" 
-                            color={court.available ? "success.main" : "error.main"}
+                          <Typography
+                            variant="caption"
+                            color={court.available ? "success.main" : "warning.main"}
                           >
-                            {court.currentBookings}/{court.maxCapacity} booked
-                            {court.available ? " ✓" : " (Full)"}
+                            {court.currentBookings} member{court.currentBookings === 1 ? "" : "s"}
+                            {court.available ? " · room for more" : " · busy"}
                           </Typography>
                         </Box>
                       ))}
@@ -860,11 +856,14 @@ export default function RegisterPage() {
                       }
                     }}
                   >
-                    {courtAvailability.suggestedCourts.map((court: string) => (
-                      <MenuItem key={court} value={court}>
-                        Court {court}
-                      </MenuItem>
-                    ))}
+                    {courtAvailability.suggestedCourts.map((court: string) => {
+                      const info = courtAvailability.availableCourts?.find((c: any) => c.court === court);
+                      return (
+                        <MenuItem key={court} value={court}>
+                          Court {court}{info ? ` · ${info.currentBookings} member${info.currentBookings === 1 ? "" : "s"}${info.available ? "" : " (busy)"}` : ""}
+                        </MenuItem>
+                      );
+                    })}
                   </Select>
                   {fieldErrors.selectedCourt && (
                     <Typography variant="caption" color="error" sx={{ mt: 0.5 }}>
@@ -879,19 +878,27 @@ export default function RegisterPage() {
           </>
           )}
 
-          {/* Coaching programme — defaults to the programme for the chosen sport */}
+          {/* Coaching programme — shown once a sport is chosen, defaulting to that sport's programme */}
+          {formData.preferredSport && (
           <FormControl fullWidth margin="normal">
             <InputLabel>Coaching programme</InputLabel>
             <Select
               value={programFor(settings, formData).key}
               label="Coaching programme"
               onChange={(e) => setFormData({ ...formData, coachingProgram: e.target.value })}
+              MenuProps={{ PaperProps: { sx: { maxWidth: "calc(100vw - 32px)" } } }}
             >
               {settings.membership.programs.map((p) => (
-                <MenuItem key={p.key} value={p.key}>{p.name} — ₹{programMonthlyFee(p, formData.champType).toLocaleString("en-IN")}/month</MenuItem>
+                <MenuItem key={p.key} value={p.key} sx={{ whiteSpace: "normal" }}>
+                  {p.name} — ₹{programMonthlyFee(p, formData.champType).toLocaleString("en-IN")}/month
+                </MenuItem>
               ))}
             </Select>
+            <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5 }}>
+              Monthly fee for the {formData.champType === "kids" ? "kids" : "adult"} batch. Change it if you are joining a different programme.
+            </Typography>
           </FormControl>
+          )}
 
           {/* Mode Field - Moved before subscription type */}
           {isHomeClub && (
@@ -979,24 +986,10 @@ export default function RegisterPage() {
             fullWidth
             variant="contained"
             sx={{ mt: 3, mb: 2 }}
-            disabled={
-              loading || 
-              (formData.preferredSport === "Shuttle Badminton" && 
-               courtAvailability && 
-               !courtAvailability.canBook)
-            }
+            disabled={loading}
           >
             {loading ? <CircularProgress size={24} /> : "Register"}
           </Button>
-
-          {/* Court availability warning */}
-          {formData.preferredSport === "Shuttle Badminton" && 
-           courtAvailability && 
-           !courtAvailability.canBook && (
-            <Alert severity="warning" sx={{ mt: 2 }}>
-              Registration disabled: Please select an available court and time slot combination
-            </Alert>
-          )}
 
           <Box sx={{ textAlign: "center", mt: 2 }}>
             <Typography variant="body2">

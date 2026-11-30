@@ -4,7 +4,7 @@ import { chatWithCoach, CoachLimitError } from '@/app/lib/coach.server';
 import { AIUnavailableError } from '@/app/lib/gemini.server';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 // POST { message } — ask the coach about (or to change) this plan
 export async function POST(request: NextRequest, { params }: { params: { id: string } }) {

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { readJson } from "@/app/lib/fetchJson";
 import Link from "next/link";
 import { useSession } from "next-auth/react";
 import {
@@ -45,14 +46,14 @@ export default function CoachPage() {
 
   const loadPlan = useCallback(async (id: string) => {
     const res = await fetch(`/api/coach/plans/${id}`);
-    const data = await res.json();
+    const data = await readJson(res, "Could not load plan");
     if (data.success) setCurrent(data.plan);
     else setError(data.error || "Could not load plan");
   }, []);
 
   const loadList = useCallback(async () => {
     const res = await fetch("/api/coach/plans");
-    const data = await res.json();
+    const data = await readJson(res);
     const list: PlanSummary[] = data.plans || [];
     setPlans(list);
     // ?plan=<id> lets coaches open a member's plan; otherwise show the latest

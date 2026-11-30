@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import { readJson } from "@/app/lib/fetchJson";
 import { usePathname } from 'next/navigation';
 import {
   Box,
@@ -69,7 +70,7 @@ export default function ChatbotWidget() {
           history: nextMessages.slice(0, -1).filter((m) => m !== WELCOME_MESSAGE),
         }),
       });
-      const data = await res.json();
+      const data = await readJson(res);
       const replyText = data.success ? data.reply : (data.error || 'Something went wrong. Please try again.');
       setMessages((prev) => [...prev, { role: 'model', text: replyText }]);
     } catch {
