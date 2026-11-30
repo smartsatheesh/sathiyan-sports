@@ -7,8 +7,11 @@ import { GoogleGenerativeAI, type Content, type ResponseSchema } from "@google/g
 // platform cutting the request off with a plain-text "upstream request timeout".
 // Responses are forced to JSON matching `schema`.
 
-const PRIMARY_MODEL = process.env.GEMINI_MODEL || "gemini-flash-latest";
-const FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-lite-latest"];
+// Model names come and go: Google retired gemini-2.5-flash for this project in Nov 2026 and
+// recommends gemini-3.8-flash; "gemini-flash-latest" exists but was overloaded for weeks. Check
+// what the key can use with GET /v1beta/models when changing this list.
+const PRIMARY_MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+const FALLBACK_MODELS = ["gemini-3.7-flash", "gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest"];
 const ATTEMPT_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 40_000;
 const DEFAULT_DEADLINE_MS = 95_000; // routes run with maxDuration 120 and Cloud Run's 120 s timeout
 const RETRY_PAUSE_MS = 800;
@@ -22,9 +25,10 @@ const BUSY_MESSAGE = "The AI coach is very busy right now. Please try again in a
 /** Overloaded model, rate limit, network hiccup or timeout: worth another go on the next model. */
 function isRetryable(err: any): boolean {
   const status = err?.status ?? err?.response?.status;
-  if ([429, 500, 502, 503, 504].includes(Number(status))) return true;
+  // 404 = Google retired that model name for this project; the next one in the list may still work
+  if ([404, 429, 500, 502, 503, 504].includes(Number(status))) return true;
   if (err?.name === "AbortError") return true; // the per-attempt timeout cut a hanging model off
-  return /high demand|overloaded|unavailable|resource_exhausted|fetch failed|timeout|timed out|ECONNRESET|ETIMEDOUT|socket hang up|aborted/i.test(
+  return /high demand|overloaded|unavailable|no longer available|not found|resource_exhausted|fetch failed|timeout|timed out|ECONNRESET|ETIMEDOUT|socket hang up|aborted/i.test(
     String(err?.message || err)
   );
 }
