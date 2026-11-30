@@ -8,7 +8,8 @@ export const maxDuration = 120; // Gemini retries must finish inside Cloud Run's
 
 // Flash first, then the fallbacks when it is overloaded
 const CHAT_MODELS = Array.from(new Set([process.env.GEMINI_MODEL || 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-lite-latest']));
-const CHAT_TIMEOUT_MS = 30_000;
+// Per-attempt timeout: three attempts must fit inside the 120 s request limit
+const CHAT_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 20_000;
 
 // Sports the chatbot can book directly (Functions & Events uses session-based durations
 // and tournament registration has its own flow, so both are kept out of scope here).
@@ -303,7 +304,11 @@ export async function POST(request: NextRequest) {
       } catch (err: any) {
         lastError = err;
         const status = err?.status ?? err?.response?.status;
-        const retryable = [429, 500, 502, 503, 504].includes(Number(status)) || /high demand|overloaded|unavailable|fetch failed|timeout|timed out/i.test(String(err?.message || err));
+        // A model that hangs is cut off by the timeout (AbortError) — that is a reason to try the next one too
+        const retryable =
+          [429, 500, 502, 503, 504].includes(Number(status)) ||
+          err?.name === 'AbortError' ||
+          /high demand|overloaded|unavailable|fetch failed|timeout|timed out|aborted/i.test(String(err?.message || err));
         if (!retryable) throw err;
         console.warn(`Chatbot: ${modelName} failed (${String(err?.message || err).slice(0, 120)}); trying the next model`);
       }

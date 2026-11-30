@@ -23,6 +23,7 @@ const BUSY_MESSAGE = "The AI coach is very busy right now. Please try again in a
 function isRetryable(err: any): boolean {
   const status = err?.status ?? err?.response?.status;
   if ([429, 500, 502, 503, 504].includes(Number(status))) return true;
+  if (err?.name === "AbortError") return true; // the per-attempt timeout cut a hanging model off
   return /high demand|overloaded|unavailable|resource_exhausted|fetch failed|timeout|timed out|ECONNRESET|ETIMEDOUT|socket hang up|aborted/i.test(
     String(err?.message || err)
   );
