@@ -6,8 +6,8 @@ import { calculateBookingPrice, courtPriceLabel, type SiteSettings } from '@/app
 
 export const maxDuration = 120; // Gemini retries must finish inside Cloud Run's 120 s limit
 
-// Newest Flash first, then the fallbacks when it is overloaded or retired (same list as lib/gemini.server.ts)
-const CHAT_MODELS = Array.from(new Set([process.env.GEMINI_MODEL || 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-flash-latest']));
+// Flash-Lite first (the big Flash models hung for weeks on this key), then the fallbacks (same list as lib/gemini.server.ts)
+const CHAT_MODELS = Array.from(new Set([process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-flash-lite-latest', 'gemini-flash-latest']));
 // Per-attempt timeout: three attempts must fit inside the 120 s request limit
 const CHAT_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 20_000;
 
@@ -311,7 +311,7 @@ export async function POST(request: NextRequest) {
           err?.name === 'AbortError' ||
           /high demand|overloaded|unavailable|no longer available|not found|fetch failed|timeout|timed out|aborted/i.test(String(err?.message || err));
         if (!retryable) throw err;
-        console.warn(`Chatbot: ${modelName} failed (${String(err?.message || err).slice(0, 120)}); trying the next model`);
+        console.warn(`Chatbot: ${modelName} failed (${String(err?.message || err).slice(0, 300)}); trying the next model`);
       }
     }
     if (!chat || !result) throw lastError;

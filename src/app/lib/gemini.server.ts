@@ -7,11 +7,12 @@ import { GoogleGenerativeAI, type Content, type ResponseSchema } from "@google/g
 // platform cutting the request off with a plain-text "upstream request timeout".
 // Responses are forced to JSON matching `schema`.
 
-// Model names come and go: Google retired gemini-2.5-flash for this project in Nov 2026 and
-// recommends gemini-3.8-flash; "gemini-flash-latest" exists but was overloaded for weeks. Check
-// what the key can use with GET /v1beta/models when changing this list.
-const PRIMARY_MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
-const FALLBACK_MODELS = ["gemini-3.7-flash", "gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest"];
+// Model names come and go: Google retired gemini-2.5-flash for this project in Nov 2026, and the
+// big Flash models (gemini-flash-latest, gemini-3.8-flash) hung or returned 503 for weeks on this
+// key while Flash-Lite answered in seconds — so Lite goes first. Check what the key can use with
+// GET /v1beta/models when changing this list.
+const PRIMARY_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+const FALLBACK_MODELS = ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-flash-lite-latest", "gemini-flash-latest"];
 const ATTEMPT_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 40_000;
 const DEFAULT_DEADLINE_MS = 95_000; // routes run with maxDuration 120 and Cloud Run's 120 s timeout
 const RETRY_PAUSE_MS = 800;
@@ -83,7 +84,7 @@ export async function generateJson<T>(opts: {
       }
       if (!isRetryable(err)) throw err;
       lastError = err;
-      console.warn(`Gemini ${models[i]} failed (${String(err?.message || err).slice(0, 160)}); trying the next model`);
+      console.warn(`Gemini ${models[i]} failed (${String(err?.message || err).slice(0, 300)}); trying the next model`);
       await new Promise((r) => setTimeout(r, RETRY_PAUSE_MS));
     }
   }
