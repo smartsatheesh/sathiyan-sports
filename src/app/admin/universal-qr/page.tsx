@@ -24,10 +24,30 @@ import {
 } from '@mui/icons-material';
 import QRCode from 'react-qr-code';
 
+const LOGO_SRC = '/sathiyanlogo-800.png'; // full logo with the wordmark, for the top of the sheet
+const EMBLEM_SRC = '/sathiyan-emblem.png'; // square emblem, sits in the middle of the code
+
+/** Same-origin image as a data URL, so the print page carries it and never waits on the network. */
+async function toDataUrl(src: string): Promise<string> {
+  try {
+    const blob = await (await fetch(src)).blob();
+    return await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return '';
+  }
+}
+
 export default function UniversalQRPage() {
   const [checkInUrl, setCheckInUrl] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>('');
+  const [logo, setLogo] = useState<string>('');
+  const [emblem, setEmblem] = useState<string>('');
   const qrRef = useRef<HTMLDivElement>(null);
 
   const generateUniversalQR = async () => {
@@ -60,7 +80,17 @@ export default function UniversalQRPage() {
     return clone.outerHTML;
   };
 
-  const downloadQRCode = () => {
+  const loadImage = (src: string) =>
+    new Promise<HTMLImageElement | null>((resolve) => {
+      if (!src) return resolve(null);
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = src;
+    });
+
+  /** PNG of the code with the emblem in the middle (the QR uses level H, so the badge never breaks a scan). */
+  const downloadQRCode = async () => {
     const markup = qrSvgMarkup();
     if (!markup) return;
     const size = 1000;
@@ -70,19 +100,28 @@ export default function UniversalQRPage() {
     canvas.height = size;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    const img = new Image();
-    img.onload = () => {
+    const qr = await loadImage(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`);
+    if (!qr) return;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, size, size);
+    ctx.drawImage(qr, margin, margin, size - margin * 2, size - margin * 2);
+    const badge = await loadImage(emblem);
+    if (badge) {
+      const b = Math.round(size * 0.2);
+      const pad = 14;
+      const x = (size - b) / 2;
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, size, size);
-      ctx.drawImage(img, margin, margin, size - margin * 2, size - margin * 2);
-      const link = document.createElement('a');
-      link.href = canvas.toDataURL('image/png');
-      link.download = 'sathiyan_sports_attendance_qr.png';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-    };
-    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
+      ctx.beginPath();
+      ctx.roundRect(x - pad, x - pad, b + pad * 2, b + pad * 2, 24);
+      ctx.fill();
+      ctx.drawImage(badge, x, x, b, b);
+    }
+    const link = document.createElement('a');
+    link.href = canvas.toDataURL('image/png');
+    link.download = 'sathiyan_sports_attendance_qr.png';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
   };
 
   const printQRCode = () => {
@@ -98,11 +137,14 @@ export default function UniversalQRPage() {
       @page { size: A4 portrait; margin: 12mm; }
       html, body { margin: 0; padding: 0; }
       body { font-family: Arial, Helvetica, sans-serif; text-align: center; color: #222; }
-      .sheet { border: 3px solid #1976d2; border-radius: 12px; padding: 10mm 8mm; margin: 0 auto; width: 170mm; box-sizing: border-box; }
+      .sheet { border: 3px solid #1976d2; border-radius: 12px; padding: 8mm 8mm 9mm; margin: 0 auto; width: 170mm; box-sizing: border-box; }
+      .logo { width: 72mm; height: auto; display: block; margin: 0 auto 2mm; }
       h1 { color: #1976d2; font-size: 30pt; margin: 0 0 2mm; }
-      h2 { font-size: 18pt; margin: 0 0 6mm; font-weight: 600; }
-      .qr { width: 110mm; height: 110mm; margin: 0 auto 6mm; }
-      .qr svg { width: 110mm; height: 110mm; display: block; }
+      h2 { font-size: 18pt; margin: 0 0 5mm; font-weight: 600; }
+      .qr { position: relative; width: 104mm; height: 104mm; margin: 0 auto 5mm; }
+      .qr svg { width: 104mm; height: 104mm; display: block; }
+      .badge { position: absolute; left: 50%; top: 50%; width: 22mm; height: 22mm; transform: translate(-50%, -50%); background: #fff; border-radius: 3mm; padding: 1.5mm; box-sizing: border-box; }
+      .badge img { width: 100%; height: 100%; display: block; }
       .steps { background: #e3f2fd; border-left: 4px solid #1976d2; border-radius: 6px; padding: 4mm 6mm; margin: 0 auto 5mm; width: 130mm; text-align: left; font-size: 13pt; }
       .steps p { margin: 1.5mm 0; }
       .post { font-size: 14pt; font-weight: 700; margin: 0 0 4mm; }
@@ -112,9 +154,9 @@ export default function UniversalQRPage() {
   </head>
   <body>
     <div class="sheet">
-      <h1>Sathiyan Sports</h1>
+      ${logo ? `<img class="logo" src="${logo}" alt="Sathiyan Multi-Sport Club" />` : '<h1>Sathiyan Sports</h1>'}
       <h2>Attendance check-in</h2>
-      <div class="qr">${markup}</div>
+      <div class="qr">${markup}${emblem ? `<div class="badge"><img src="${emblem}" alt="" /></div>` : ''}</div>
       <div class="steps">
         <p><strong>How to mark attendance</strong></p>
         <p>1. Scan this code with your phone camera</p>
@@ -131,15 +173,20 @@ export default function UniversalQRPage() {
 </html>`);
     printWindow.document.close();
     printWindow.focus();
-    // nothing external to load, but give the new document a moment to lay out before printing
-    setTimeout(() => {
-      printWindow.print();
-      printWindow.close();
-    }, 300);
+    // the images are inline data URLs; wait until they are decoded before printing
+    const images = Array.from(printWindow.document.images);
+    Promise.all(images.map((img) => (img.complete ? Promise.resolve() : new Promise<void>((r) => { img.onload = () => r(); img.onerror = () => r(); }))))
+      .then(() => new Promise((r) => setTimeout(r, 200)))
+      .then(() => {
+        printWindow.print();
+        printWindow.close();
+      });
   };
 
   useEffect(() => {
     generateUniversalQR();
+    toDataUrl(LOGO_SRC).then(setLogo);
+    toDataUrl(EMBLEM_SRC).then(setEmblem);
   }, []);
 
   return (
@@ -176,8 +223,16 @@ export default function UniversalQRPage() {
                 Universal Attendance QR Code
               </Typography>
 
-              <Box ref={qrRef} sx={{ my: 3, display: 'inline-block', p: 2, bgcolor: '#fff', border: '2px solid #ddd', borderRadius: 2 }}>
-                <QRCode value={checkInUrl} size={280} level="M" />
+              {logo && (
+                <Box component="img" src={logo} alt="Sathiyan Multi-Sport Club" sx={{ width: 220, maxWidth: '80%', display: 'block', mx: 'auto', mb: 1 }} />
+              )}
+              <Box ref={qrRef} sx={{ my: 2, display: 'inline-block', position: 'relative', p: 2, bgcolor: '#fff', border: '2px solid #ddd', borderRadius: 2 }}>
+                <QRCode value={checkInUrl} size={280} level="H" />
+                {emblem && (
+                  <Box sx={{ position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)', width: 66, height: 66, bgcolor: '#fff', borderRadius: 2, p: 0.5, boxSizing: 'border-box' }}>
+                    <Box component="img" src={emblem} alt="" sx={{ width: '100%', height: '100%', display: 'block' }} />
+                  </Box>
+                )}
               </Box>
               <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 2, wordBreak: 'break-all' }}>
                 Opens {checkInUrl}
