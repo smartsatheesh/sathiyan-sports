@@ -36,6 +36,7 @@ import {
   PersonAdd,
   Public,
   AccountBalance,
+  Insights,
 } from "@mui/icons-material";
 
 interface Overview {
@@ -103,6 +104,7 @@ export default function AdminHome() {
     { title: "Inventory", desc: "Products & stock", href: "/admin/inventory", icon: <Inventory2 /> },
     { title: "Tournaments", desc: "Events, fixtures, results", href: "/admin/tournaments", icon: <EmojiEvents /> },
     { title: "Attendance", desc: "Check-ins and reports", href: "/admin/attendance", icon: <FactCheck /> },
+    { title: "Performance board", desc: "Sessions, km, games, feedback", href: "/admin/performance", icon: <Insights /> },
     { title: "AI coach plans", desc: "Members' plans & progress", href: "/coach/admin", icon: <BarChart /> },
     { title: "Check-in QR", desc: "Print the venue QR", href: "/admin/universal-qr", icon: <QrCode2 /> },
     { title: "Password resets", desc: "Send reset links", href: "/admin/password-resets", icon: <LockReset />, badge: o?.resetRequests },
@@ -117,6 +119,7 @@ export default function AdminHome() {
     { title: "Book a slot", desc: "Walk-in or phone booking", href: "/bookslot", icon: <EventAvailable /> },
     { title: "Match scores", desc: "Live scores and results", href: "/admin/tournaments", icon: <EmojiEvents /> },
     { title: "Attendance", desc: "Check-ins and reports", href: "/admin/attendance", icon: <FactCheck /> },
+    { title: "Performance board", desc: "Sessions, km, games, feedback", href: "/admin/performance", icon: <Insights /> },
     { title: "AI coach plans", desc: "Members' plans & progress", href: "/coach/admin", icon: <BarChart /> },
     { title: "Check-in QR", desc: "Print the venue QR", href: "/admin/universal-qr", icon: <QrCode2 /> },
   ];

@@ -68,6 +68,9 @@ const API_RULES: Rule[] = [
   { pattern: /^\/api\/fitness-plans\/[^/]+$/, access: "admin" },
   { pattern: /^\/api\/fitness-plans$/, access: "admin", methods: ["GET"] },
 
+  // Performance board: the coach's overview is staff-only; a member's board checks ownership in the handler
+  { pattern: /^\/api\/performance\/players$/, access: "staff" },
+  { pattern: /^\/api\/performance(\/|$)/, access: "user" },
   // AI generation costs money per call — require a signed-in user
   { pattern: /^\/api\/coach(\/|$)/, access: "user" },
   { pattern: /^\/api\/user(\/|$)/, access: "user" },
@@ -80,12 +83,12 @@ const PAGE_RULES: Rule[] = [
   { pattern: /^\/admin\/finance(\/|$)/, access: "finance" },
   // Coach pages: bookings (no money), tournaments (scores only — the page hides set-up actions),
   // attendance, the check-in QR. The legacy tournament editors stay with the owner.
-  { pattern: /^\/admin\/(manage|tournaments|tournament-registrations|attendance|universal-qr)(\/|$)/, access: "staff" },
+  { pattern: /^\/admin\/(manage|tournaments|tournament-registrations|attendance|universal-qr|performance)(\/|$)/, access: "staff" },
   { pattern: /^\/admin(\/|$)/, access: "admin" },
   { pattern: /^\/expenses(\/|$)/, access: "admin" },
   { pattern: /^\/subscription$/, access: "admin" },
   { pattern: /^\/coach\/(attendance|admin)(\/|$)/, access: "staff" },
-  { pattern: /^\/(my-bookings|profile|review|s3\/enrolled)(\/|$)/, access: "user" },
+  { pattern: /^\/(my-bookings|profile|review|s3\/enrolled|performance)(\/|$)/, access: "user" },
 ];
 
 // Pages a partner club's site offers today (memberships, fees, attendance and its admin).

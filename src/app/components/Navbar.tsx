@@ -96,6 +96,7 @@ const Navbar = () => {
     : [
         { label: "Profile", href: "/profile", icon: <Person /> },
         { label: "My Bookings", href: "/my-bookings", icon: <BookOnline /> },
+        { label: "My performance", href: "/performance", icon: <Dashboard /> },
         { label: "My AI Plan", href: "/coach", icon: <Dashboard /> },
       ];
 
@@ -120,6 +121,7 @@ const Navbar = () => {
       { label: "Staff home", href: "/admin", icon: <Dashboard /> },
       { label: "Bookings", href: "/admin/manage", icon: <BookOnline /> },
       { label: "Match scores", href: "/admin/tournaments", icon: <Dashboard /> },
+      { label: "Performance board", href: "/admin/performance", icon: <Dashboard /> },
       { label: "Attendance", href: "/admin/attendance", icon: <Dashboard /> }
     );
   }
