@@ -1,7 +1,7 @@
 "use client";
 import { useClubOptions } from "../../hooks/useClubs";
 import { useSiteSettings } from "../../hooks/useSiteSettings";
-import { calculateMembershipPrice, CLASS_SPORTS, MEMBER_SPORTS, programFor, programMonthlyFee } from "../../lib/pricing";
+import { calculateMembershipPrice, CLASS_SPORTS, MEMBER_SPORTS, programFor, programMonthlyFee, programLabel, feeCategoryLabel } from "../../lib/pricing";
 import { ASSIGNABLE_ROLES, isStaff, ROLE_LABELS } from "../../lib/roles";
 import React, { useState, useEffect, useCallback, memo } from "react";
 import { useSession } from "next-auth/react";
@@ -1696,6 +1696,7 @@ export default function AdminDashboard() {
                     <MenuItem value="kids">Kids</MenuItem>
                     <MenuItem value="adult">Adult</MenuItem>
                     <MenuItem value="veteran">Veteran</MenuItem>
+                    <MenuItem value="ladies">Ladies</MenuItem>
                   </Select>
                 </FormControl>
               </Grid>
@@ -1792,7 +1793,7 @@ export default function AdminDashboard() {
                       <Chip
                         label={user.champType || 'Not Set'}
                         size="small"
-                        color={user.champType === 'kids' ? 'primary' : user.champType === 'adult' ? 'secondary' : user.champType === 'veteran' ? 'warning' : 'default'}
+                        color={user.champType === 'kids' ? 'primary' : user.champType === 'adult' ? 'secondary' : user.champType === 'veteran' ? 'warning' : user.champType === 'ladies' ? 'success' : 'default'}
                         variant="outlined"
                       />
                     </TableCell>
@@ -2336,6 +2337,7 @@ export default function AdminDashboard() {
                     <MenuItem value="kids">Kids</MenuItem>
                     <MenuItem value="adult">Adult</MenuItem>
                     <MenuItem value="veteran">Veteran</MenuItem>
+                    <MenuItem value="ladies">Ladies</MenuItem>
                   </Select>
                 </FormControl>
               </Grid>
@@ -2575,7 +2577,7 @@ export default function AdminDashboard() {
                   inputProps={{ min: 0 }}
                 />
                 <Typography variant="caption" color="text.secondary" sx={{ mt: 1, display: 'block' }}>
-                  {editUserFormData.champType === 'kids' ? 'Kids' : 'Adult/veteran'} coaching fees: {siteSettings.membership.programs.map((p) => `${p.name} ₹${programMonthlyFee(p, editUserFormData.champType)}`).join(" · ")} per month — change the amount for special rates.
+                  {feeCategoryLabel(editUserFormData.champType, editUserFormData.gender)} fees: {siteSettings.membership.programs.map((p) => `${programLabel(p, editUserFormData.champType)} ₹${programMonthlyFee(p, editUserFormData.champType, editUserFormData.gender)}`).join(" · ")} per month — special rates are set on the fee board.
                 </Typography>
               </Grid>
               

@@ -66,7 +66,9 @@ const userSchema = new mongoose.Schema({
   },
   champType: {
     type: String,
-    enum: ["kids", "adult", "veteran"],
+    // kids are coached; adult / veteran / ladies hold a membership (ladies pay the ladies rate;
+    // female adults and veterans get it automatically, see lib/pricing.ts feeCategory)
+    enum: ["kids", "adult", "veteran", "ladies"],
     required: [true, "Champion type is required"],
   },
   subscribed: {
@@ -196,6 +198,12 @@ const userSchema = new mongoose.Schema({
   // Coaching programme key from Settings (badminton/football/cricket/fitness); decides the monthly fee
   coachingProgram: {
     type: String,
+  },
+  // A negotiated monthly fee for this member (replaces the programme price in reminders and pay links).
+  // Set from the fee board, or automatically when a one-month payment is recorded at a different amount.
+  monthlyFee: {
+    type: Number,
+    min: 0,
   },
   // Last time admin opened a WhatsApp fee reminder for this member
   feeReminderAt: {

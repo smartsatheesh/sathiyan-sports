@@ -38,7 +38,7 @@ import RegistrationSuccessPopup from "../components/RegistrationSuccessPopup";
 import { rememberClub, rememberedClub, useClub, useClubOptions } from "../hooks/useClubs";
 import { useTenant } from "../components/TenantProvider";
 import { DEFAULT_CLUB, isDefaultClub } from "../lib/clubs";
-import { calculateMembershipPrice, CLASS_SPORTS, membershipPlanFor, programFor, programMonthlyFee, SUBSCRIPTION_MONTHS, type SubscriptionType } from "../lib/pricing";
+import { calculateMembershipPrice, CLASS_SPORTS, membershipPlanFor, programFor, programMonthlyFee, programLabel, feeCategoryLabel, SUBSCRIPTION_MONTHS, type SubscriptionType } from "../lib/pricing";
 
 const TIME_SLOTS = [
   "12:00 AM - 01:00 AM",
@@ -645,6 +645,7 @@ export default function RegisterPage() {
               <MenuItem value="kids">Kids</MenuItem>
               <MenuItem value="adult">Adult</MenuItem>
               <MenuItem value="veteran">Veteran</MenuItem>
+              <MenuItem value="ladies">Ladies</MenuItem>
             </Select>
             {fieldErrors.champType && (
               <Typography variant="caption" color="error" sx={{ mt: 0.5 }}>
@@ -890,12 +891,12 @@ export default function RegisterPage() {
             >
               {settings.membership.programs.map((p) => (
                 <MenuItem key={p.key} value={p.key} sx={{ whiteSpace: "normal" }}>
-                  {p.name} — ₹{programMonthlyFee(p, formData.champType).toLocaleString("en-IN")}/month
+                  {programLabel(p, formData.champType)} — ₹{programMonthlyFee(p, formData.champType, formData.gender).toLocaleString("en-IN")}/month
                 </MenuItem>
               ))}
             </Select>
             <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5 }}>
-              Monthly fee for the {formData.champType === "kids" ? "kids" : "adult"} batch. Change it if you are joining a different programme.
+              {feeCategoryLabel(formData.champType, formData.gender)} rate per month. Change it if you are joining a different programme.
             </Typography>
           </FormControl>
           )}

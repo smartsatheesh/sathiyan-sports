@@ -3,7 +3,7 @@ import mongoose from 'mongoose';
 import { connectToMongoose } from '@/app/server/mongodb';
 import User from '@/app/models/User';
 import Subscription from '@/app/models/Subscription';
-import { editFeePeriod, getMemberHistory } from '@/app/lib/fees.server';
+import { editFeePeriod, getMemberHistory, setMemberFee } from '@/app/lib/fees.server';
 import { syncUserFeeStatus } from '@/app/lib/feeStatus.server';
 import { PaymentError } from '@/app/lib/payments.server';
 import { getServerSession } from 'next-auth';
@@ -80,6 +80,21 @@ export async function POST(request: NextRequest, { params }: { params: { userId:
   if (action === 'reminded') {
     await (User.findByIdAndUpdate as any)(params.userId, { feeReminderAt: new Date() });
     return NextResponse.json({ success: true });
+  }
+
+  // { action: 'setFee', monthlyFee: number | null } sets or clears the member's negotiated monthly fee
+  if (action === 'setFee') {
+    try {
+      const raw = body.monthlyFee;
+      const fee = raw === null || raw === '' || raw === undefined ? null : Number(raw);
+      const member = await (User.findById as any)(params.userId).select('club').lean();
+      await setMemberFee(params.userId, clubOf(member), fee);
+      return NextResponse.json({ success: true });
+    } catch (error) {
+      if (error instanceof PaymentError) return NextResponse.json({ success: false, error: error.message }, { status: error.status });
+      console.error('Failed to set member fee:', error);
+      return NextResponse.json({ success: false, error: 'Failed to save the fee' }, { status: 500 });
+    }
   }
 
   if (action === 'markLeft') {

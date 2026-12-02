@@ -34,14 +34,45 @@ export interface CourtPrice {
 export interface CoachingProgram {
   key: string; // stable id stored on the member, e.g. "badminton"
   name: string; // e.g. "Badminton coaching"
-  monthly: number; // kids, per person per month
-  adultMonthly?: number; // adults & veterans per month (defaults to `monthly`)
+  monthly: number; // kids coaching, per person per month
+  adultMonthly?: number; // adults & veterans (membership) per month (defaults to `monthly`)
+  ladiesMonthly?: number; // ladies (membership) per month (defaults to `adultMonthly`)
   sport?: string; // members with this preferred sport default to this programme
 }
 
-/** Monthly coaching fee for a member of this age group. */
-export function programMonthlyFee(program: CoachingProgram, champType?: string): number {
-  return champType === "kids" ? program.monthly : program.adultMonthly ?? program.monthly;
+/**
+ * Who pays which price. Kids are coached; everyone else holds a membership. Women who were
+ * registered as "adult" before the ladies category existed get the ladies rate automatically.
+ */
+export type FeeCategory = "kids" | "ladies" | "adult";
+export const CHAMP_TYPES = ["kids", "adult", "veteran", "ladies"] as const;
+export const CHAMP_TYPE_LABELS: Record<string, string> = { kids: "Kids", adult: "Adult", veteran: "Veteran", ladies: "Ladies" };
+
+export function feeCategory(champType?: string, gender?: string): FeeCategory {
+  if (champType === "kids") return "kids";
+  if (champType === "ladies" || String(gender || "").toLowerCase() === "female") return "ladies";
+  return "adult";
+}
+
+/** "Kids" / "Ladies" / "Veteran" / "Adult" for a member. */
+export function feeCategoryLabel(champType?: string, gender?: string): string {
+  const cat = feeCategory(champType, gender);
+  if (cat === "kids") return "Kids";
+  if (cat === "ladies") return "Ladies";
+  return champType === "veteran" ? "Veteran" : "Adult";
+}
+
+/** Monthly fee for a member of this category. */
+export function programMonthlyFee(program: CoachingProgram, champType?: string, gender?: string): number {
+  const cat = feeCategory(champType, gender);
+  if (cat === "kids") return program.monthly;
+  if (cat === "ladies") return program.ladiesMonthly ?? program.adultMonthly ?? program.monthly;
+  return program.adultMonthly ?? program.monthly;
+}
+
+/** What the programme is called for this member: kids are coached ("Badminton coaching"), the rest are members ("Badminton membership"). */
+export function programLabel(program: CoachingProgram, champType?: string): string {
+  return champType === "kids" ? program.name : program.name.replace(/\bcoaching\b/i, "membership");
 }
 
 export interface Holiday {
@@ -124,9 +155,9 @@ export const DEFAULT_SETTINGS: SiteSettings = {
   holidays: TN_FIXED_HOLIDAYS,
   membership: {
     programs: [
-      { key: "badminton", name: "Badminton coaching", monthly: 2000, adultMonthly: 1200, sport: "Shuttle Badminton" },
-      { key: "football", name: "Football coaching", monthly: 1500, adultMonthly: 1200, sport: "Football" },
-      { key: "cricket", name: "Cricket coaching", monthly: 1500, adultMonthly: 1200, sport: "Cricket" },
+      { key: "badminton", name: "Badminton coaching", monthly: 2000, adultMonthly: 1200, ladiesMonthly: 800, sport: "Shuttle Badminton" },
+      { key: "football", name: "Football coaching", monthly: 2000, adultMonthly: 1200, ladiesMonthly: 800, sport: "Football" },
+      { key: "cricket", name: "Cricket coaching", monthly: 2000, adultMonthly: 1500, ladiesMonthly: 800, sport: "Cricket" },
       { key: "fitness", name: FITNESS_NAME, monthly: 600, adultMonthly: 600 },
     ],
     flexibleSurchargePerMonth: 0,
@@ -181,9 +212,12 @@ export function withDefaults(stored: Partial<SiteSettings> | null | undefined): 
           ...s.membership,
           programs: s.membership.programs.map((saved: CoachingProgram) => {
             // v4 had no adult price: take the default for known programmes
-            const p = saved.adultMonthly !== undefined
+            const dflt = DEFAULT_SETTINGS.membership.programs.find((d) => d.key === saved.key);
+            let p = saved.adultMonthly !== undefined
               ? saved
-              : { ...saved, adultMonthly: DEFAULT_SETTINGS.membership.programs.find((d) => d.key === saved.key)?.adultMonthly ?? saved.monthly };
+              : { ...saved, adultMonthly: dflt?.adultMonthly ?? saved.monthly };
+            // the ladies price (₹800 for the sport programmes) arrived later; known programmes get the default
+            if (p.ladiesMonthly === undefined && dflt?.ladiesMonthly !== undefined) p = { ...p, ladiesMonthly: dflt.ladiesMonthly };
             // older defaults didn't list Karate, Silambam or academic tuition (keep any custom name)
             return version < 7 && p.key === "fitness" && OLD_FITNESS_NAMES.includes(p.name) ? { ...p, name: FITNESS_NAME } : p;
           }),
@@ -320,6 +354,8 @@ export interface MembershipPriceInput {
   preferredTimeSlot?: string;
   preferredSport?: string;
   coachingProgram?: string; // CoachingProgram.key
+  /** A negotiated monthly fee for this member, replacing the programme price when set */
+  monthlyFee?: number | null;
   subscriptionType: string;
   mode?: string; // fixed/standard | flexible
 }
@@ -345,9 +381,11 @@ export function programFor(
   );
 }
 
-/** Coaching fee for the member's programme and age group: monthly price × months. */
+/** Fee for the member's programme and category (or their negotiated fee): monthly price × months. */
 export function membershipPlanFor(settings: SiteSettings, input?: MembershipPriceInput): PlanPrices {
-  const fee = programMonthlyFee(programFor(settings, input), input?.champType);
+  const fee = input?.monthlyFee && input.monthlyFee > 0
+    ? input.monthlyFee
+    : programMonthlyFee(programFor(settings, input), input?.champType, input?.gender);
   return {
     monthly: fee,
     quarterly: fee * 3,

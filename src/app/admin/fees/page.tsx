@@ -43,8 +43,10 @@ interface Member {
   name: string;
   mobile: string;
   champType: string;
+  categoryLabel: string;
   sport: string;
   program: string;
+  customFee: number | null;
   paidTill: string | null;
   dueOn: string | null;
   nextStart: string;
@@ -129,6 +131,49 @@ function reminderText(m: Member, clubName = "Sathiyan Sports"): string {
 
 const daysAgo = (iso: string | null) => (iso ? Math.floor((Date.now() - new Date(iso).getTime()) / DAY) : null);
 
+/** The member's negotiated monthly fee: reminders and the pay link ask for this instead of the programme price. */
+function FeeField({ member, onSaved }: { member: Member; onSaved: (msg: string) => void }) {
+  const [value, setValue] = useState(member.customFee !== null ? String(member.customFee) : "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const save = async (fee: number | null) => {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/admin/fees/${member.userId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "setFee", monthlyFee: fee }),
+      });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || "Could not save the fee");
+      onSaved(fee ? `${member.name.split(" ")[0]} now pays ${rupees(fee)}/month` : `${member.name.split(" ")[0]} is back on the programme fee`);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
+      <TextField
+        size="small"
+        label="Monthly fee"
+        type="number"
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        inputProps={{ min: 0, inputMode: "numeric" }}
+        InputProps={{ startAdornment: <InputAdornment position="start">₹</InputAdornment> }}
+        helperText={error || (member.customFee !== null ? "Special rate for this member" : "Programme fee · type an amount for a special rate")}
+        error={Boolean(error)}
+        sx={{ flex: 1 }}
+      />
+      <Button size="small" variant="outlined" disabled={busy || value === "" || Number(value) === member.customFee} onClick={() => save(Number(value))}>Save</Button>
+      {member.customFee !== null && <Button size="small" disabled={busy} onClick={() => { setValue(""); save(null); }}>Clear</Button>}
+    </Stack>
+  );
+}
+
 /** Shared by both dialogs: start, end and payment-date fields with the usual checks. */
 function PeriodDateFields({
   startDate,
@@ -196,7 +241,7 @@ export default function AdminFeesPage() {
   const [toast, setToast] = useState("");
 
   const [tab, setTab] = useState<TabKey>("due");
-  const [group, setGroup] = useState<"all" | "kids" | "adult">("all");
+  const [group, setGroup] = useState<"all" | "kids" | "ladies" | "adult">("all");
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [history, setHistory] = useState<Record<string, Period[]>>({});
@@ -232,7 +277,9 @@ export default function AdminFeesPage() {
     load();
   }, [load]);
 
-  const inGroup = (m: Member) => group === "all" || (group === "kids" ? m.champType === "kids" : m.champType !== "kids");
+  const inGroup = (m: Member) =>
+    group === "all" ||
+    (group === "kids" ? m.categoryLabel === "Kids" : group === "ladies" ? m.categoryLabel === "Ladies" : m.categoryLabel !== "Kids" && m.categoryLabel !== "Ladies");
   const isDue = (m: Member) => m.state === "overdue" || m.state === "never_paid";
 
   const counts = useMemo(() => {
@@ -381,6 +428,7 @@ export default function AdminFeesPage() {
         <ToggleButtonGroup size="small" exclusive value={group} onChange={(_, v) => v && setGroup(v)} sx={{ flexShrink: 0 }}>
           <ToggleButton value="all">All</ToggleButton>
           <ToggleButton value="kids">Kids</ToggleButton>
+          <ToggleButton value="ladies">Ladies</ToggleButton>
           <ToggleButton value="adult">Adults</ToggleButton>
         </ToggleButtonGroup>
       </Stack>
@@ -422,12 +470,15 @@ export default function AdminFeesPage() {
                     <Box sx={{ flex: 1, minWidth: 0 }}>
                       <Typography fontWeight={700} noWrap>{m.name}</Typography>
                       <Typography variant="caption" color="text.secondary" noWrap component="div">
-                        {m.champId} · {m.program || m.sport || "—"} · {m.champType === "kids" ? "Kids" : "Adult"}
+                        {m.champId} · {m.program || m.sport || "—"} · {m.categoryLabel}
                       </Typography>
                     </Box>
-                    <Typography fontWeight={800} sx={{ whiteSpace: "nowrap" }}>
-                      {rupees(m.monthlyFee)}<Typography component="span" variant="caption" color="text.secondary">/mo</Typography>
-                    </Typography>
+                    <Box sx={{ textAlign: "right" }}>
+                      <Typography fontWeight={800} sx={{ whiteSpace: "nowrap" }}>
+                        {rupees(m.monthlyFee)}<Typography component="span" variant="caption" color="text.secondary">/mo</Typography>
+                      </Typography>
+                      {m.customFee !== null && <Typography variant="caption" color="warning.main" display="block">special rate</Typography>}
+                    </Box>
                   </Stack>
 
                   <Chip size="small" color={st.color} label={st.label} sx={{ mt: 1.25, maxWidth: "100%" }} />
@@ -464,6 +515,7 @@ export default function AdminFeesPage() {
 
                   <Collapse in={expanded === m.userId} unmountOnExit>
                     <Box sx={{ mt: 1.5 }}>
+                      <FeeField member={m} onSaved={(msg) => { setToast(msg); load(); }} />
                       {!history[m.userId] ? (
                         <CircularProgress size={20} />
                       ) : history[m.userId].length === 0 ? (

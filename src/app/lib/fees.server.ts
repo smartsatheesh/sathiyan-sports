@@ -14,7 +14,9 @@ import { getISTDayStart, getISTTodayStart, toISTDateString } from "@/app/lib/ist
 import { daysBetweenYmd, isYmd, nextPeriodStartYmd, periodEndYmd } from "@/app/lib/feePeriod";
 import {
   calculateMembershipPrice,
+  feeCategoryLabel,
   programFor,
+  programLabel,
   SiteSettings,
   SUBSCRIPTION_MONTHS,
   SubscriptionType,
@@ -47,9 +49,13 @@ export interface FeeMember {
   name: string;
   mobile: string;
   champType: string;
+  /** "Kids" / "Ladies" / "Veteran" / "Adult" — who pays which price */
+  categoryLabel: string;
   sport: string;
   program: string;
   gender: string;
+  /** The member's negotiated monthly fee, when the owner has set one (else null: programme price applies) */
+  customFee: number | null;
   paidTill: string | null;
   /** "YYYY-MM-DD" the next fee is due: the day after paid-till (fees run 1st to month end, so usually the 1st) */
   dueOn: string | null;
@@ -89,8 +95,10 @@ export const payLinkFor = (userId: string, club?: string | null) => `${isDefault
 
 // ----- pricing helpers -----
 
-export function feeFor(settings: SiteSettings, user: any, months: number): number {
+/** The member's fee for `months`: their negotiated monthly fee if they have one, else the programme price. */
+export function feeFor(settings: SiteSettings, user: any, months: number, opts: { standard?: boolean } = {}): number {
   return calculateMembershipPrice(settings, {
+    monthlyFee: opts.standard ? null : user.monthlyFee,
     champType: user.champType || "adult",
     preferredSport: user.preferredSport,
     coachingProgram: user.coachingProgram,
@@ -133,7 +141,7 @@ export async function getFeeBoard(club: string = DEFAULT_CLUB): Promise<{ member
   const today = getISTTodayStart();
 
   const users = await (User.find as any)({ role: "customer", subscribed: { $in: ["yes", "Yes"] }, ...clubFilter(club) })
-    .select("champId name mobile phone champType preferredSport coachingProgram gender preferredTimeSlot mode feeReminderAt")
+    .select("champId name mobile phone champType preferredSport coachingProgram gender preferredTimeSlot mode feeReminderAt monthlyFee")
     .lean();
   // Periods are matched by member, so Sathiyan's older periods (no club field) still count
   const userIds = users.map((u: any) => u._id);
@@ -183,9 +191,11 @@ export async function getFeeBoard(club: string = DEFAULT_CLUB): Promise<{ member
       name: u.name || "",
       mobile: u.mobile || u.phone || "",
       champType: u.champType || "adult",
+      categoryLabel: feeCategoryLabel(u.champType, u.gender),
       sport: u.preferredSport || "",
-      program: programFor(settings, u).name,
+      program: programLabel(programFor(settings, u), u.champType),
       gender: u.gender || "",
+      customFee: u.monthlyFee > 0 ? u.monthlyFee : null,
       paidTill: paidTill ? paidTill.toISOString() : null,
       dueOn: paidTill ? toISTDateString(new Date(paidTill.getTime() + DAY)) : null,
       nextStart: toISTDateString(nextPeriodStart(paidTill)),
@@ -325,8 +335,35 @@ export async function recordFeePayment(opts: {
   if (String(user.subscribed || "").toLowerCase() !== "yes") {
     await (User.findByIdAndUpdate as any)(user._id, { subscribed: "yes" });
   }
+  await rememberNegotiatedFee(user, settings, sub.startDate, sub.endDate, amount);
   await syncUserFeeStatus(String(user._id));
   return sub;
+}
+
+/**
+ * The owner negotiates fees per member. When a payment for exactly one calendar month is recorded
+ * (or corrected) at an amount other than the programme price, that amount becomes the member's
+ * monthly fee, so reminders and the pay link ask for it from then on. Recording the standard
+ * amount again clears the negotiated fee. Longer plans and part-month periods never change it.
+ */
+async function rememberNegotiatedFee(user: any, settings: SiteSettings, start: Date, end: Date, amount: number) {
+  const s = toISTDateString(start);
+  const e = toISTDateString(end);
+  const oneMonth = s.slice(8) === "01" && periodEndYmd(s, 1) === e;
+  if (!oneMonth || !Number.isFinite(amount) || amount <= 0) return;
+  const standard = feeFor(settings, user, 1, { standard: true });
+  const wanted = amount === standard ? null : amount;
+  if ((user.monthlyFee || null) === wanted) return;
+  await (User.findByIdAndUpdate as any)(user._id, wanted ? { monthlyFee: wanted } : { $unset: { monthlyFee: "" } });
+}
+
+/** Owner sets (or clears, with null) a member's negotiated monthly fee from the fee board. */
+export async function setMemberFee(userId: string, club: string, fee: number | null) {
+  await connectToMongoose();
+  const user = await (User.findById as any)(userId).lean();
+  if (!user || clubOf(user) !== club) throw new PaymentError("Member not found", 404);
+  if (fee !== null && (!Number.isFinite(fee) || fee < 0 || fee > 1_000_000)) throw new PaymentError("Fee must be 0 or more");
+  await (User.findByIdAndUpdate as any)(userId, fee ? { monthlyFee: fee } : { $unset: { monthlyFee: "" } });
 }
 
 /**
@@ -368,6 +405,8 @@ export async function editFeePeriod(opts: {
   if (!sub.subscriptionPeriodId) $set.subscriptionPeriodId = `legacy-${sub._id}`;
   await (Subscription.updateOne as any)({ _id: sub._id }, { $set });
   Object.assign(sub, $set);
+  const user = await (User.findById as any)(opts.userId).lean();
+  if (user) await rememberNegotiatedFee(user, await getClubSettings(clubOf(user)), start, end, opts.amount);
 
   await (Payment.updateMany as any)(
     { kind: "subscription", refId: sub._id, status: "confirmed" },
@@ -409,7 +448,7 @@ export async function submitMemberFee(userId: string, months: number, rawUtr: st
 export async function getMemberFeeSummary(userId: string) {
   await connectToMongoose();
   const user = await (User.findById as any)(userId)
-    .select("name champId champType gender preferredTimeSlot mode subscribed preferredSport coachingProgram club")
+    .select("name champId champType gender preferredTimeSlot mode subscribed preferredSport coachingProgram club monthlyFee")
     .lean();
   if (!user) return null;
 
@@ -425,8 +464,9 @@ export async function getMemberFeeSummary(userId: string) {
     subscribed: String(user.subscribed || "").toLowerCase() === "yes",
     champId: user.champId,
     champType: user.champType || "adult",
+    categoryLabel: feeCategoryLabel(user.champType, user.gender),
     sport: user.preferredSport || "",
-    program: programFor(settings, user).name,
+    program: programLabel(programFor(settings, user), user.champType),
     paidTill: paidTill ? paidTill.toISOString() : null,
     nextStart: nextStart.toISOString(),
     awaitingVerification: Boolean(awaiting),

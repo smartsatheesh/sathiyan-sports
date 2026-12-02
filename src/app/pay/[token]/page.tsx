@@ -22,6 +22,7 @@ interface Summary {
   champType: string;
   sport: string;
   program: string;
+  categoryLabel?: string;
   paidTill: string | null;
   nextStart: string;
   awaitingVerification: boolean;
@@ -74,7 +75,7 @@ export default function MemberPayPage({ params }: { params: { token: string } })
     <Container maxWidth="xs" sx={{ py: { xs: 3, md: 6 } }}>
       <Typography variant="h5" fontWeight={800}>Hi {summary.firstName} 👋</Typography>
       <Typography color="text.secondary" sx={{ mb: 3 }}>
-        {summary.program} · {summary.champType === "kids" ? "Kids" : "Adult"} · {summary.champId}
+        {summary.program} · {summary.categoryLabel || (summary.champType === "kids" ? "Kids" : "Adult")} · {summary.champId}
       </Typography>
       {summary.club && summary.club.slug !== "sathiyan" && (
         <Typography variant="body2" fontWeight={700} sx={{ mt: -2, mb: 3 }}>{summary.club.name}</Typography>
