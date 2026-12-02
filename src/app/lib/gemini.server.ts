@@ -1,4 +1,8 @@
 import { GoogleGenerativeAI, type Content, type ResponseSchema } from "@google/generative-ai";
+import { AIUnavailableError } from "@/app/lib/aiErrors";
+import { consumeAiCall } from "@/app/lib/aiBudget.server";
+
+export { AIUnavailableError };
 
 // One place to call Gemini. Uses the free-tier friendly Flash model by default (override with
 // GEMINI_MODEL) and, when that model is overloaded or the call fails on the network, retries
@@ -18,8 +22,6 @@ const DEFAULT_DEADLINE_MS = 95_000; // routes run with maxDuration 120 and Cloud
 const RETRY_PAUSE_MS = 800;
 // Tests point this at a fake Gemini; unset in production
 const BASE_URL = process.env.GEMINI_BASE_URL || undefined;
-
-export class AIUnavailableError extends Error {}
 
 const BUSY_MESSAGE = "The AI coach is very busy right now. Please try again in a minute.";
 
@@ -47,6 +49,8 @@ export async function generateJson<T>(opts: {
   maxOutputTokens?: number;
   /** Give up (with a friendly error) once this much time has passed, whatever model is in flight. */
   deadlineMs?: number;
+  /** What this call is for (plan | chat | …), for the daily usage count. */
+  kind?: string;
 }): Promise<T> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new AIUnavailableError("AI coach is not configured");
@@ -60,6 +64,7 @@ export async function generateJson<T>(opts: {
   for (let i = 0; i < models.length && text === null; i++) {
     const remaining = deadline - Date.now();
     if (remaining < 5_000) break;
+    await consumeAiCall(opts.kind || "coach"); // every request to Google counts against the free-tier cap
     const model = client.getGenerativeModel(
       {
         model: models[i],

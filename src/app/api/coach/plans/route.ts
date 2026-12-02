@@ -5,6 +5,7 @@ import { connectToMongoose } from '@/app/server/mongodb';
 import CoachPlan from '@/app/models/CoachPlan';
 import { CoachLimitError, createPlan, parseInputs } from '@/app/lib/coach.server';
 import { AIUnavailableError } from '@/app/lib/gemini.server';
+import { aiUsageToday } from '@/app/lib/aiBudget.server';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120; // plan generation can take a while (Cloud Run timeout is 120 s)
@@ -26,6 +27,8 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({
     success: true,
     plans: plans.map((p: any) => ({ ...p, progress: undefined, ticks: Object.keys(p.progress || {}).length })),
+    // staff see how much of today's free Gemini allowance is used
+    usage: all ? await aiUsageToday() : undefined,
   });
 }
 

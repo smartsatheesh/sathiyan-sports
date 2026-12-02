@@ -4,6 +4,9 @@ import { POST as createBookingRoute } from '../bookings/simple-create/route';
 import { getSiteSettings } from '@/app/lib/settings.server';
 import { calculateBookingPrice, courtPriceLabel, type SiteSettings } from '@/app/lib/pricing';
 
+import { consumeAiCall } from '@/app/lib/aiBudget.server';
+import { AIUnavailableError } from '@/app/lib/aiErrors';
+
 export const maxDuration = 120; // Gemini retries must finish inside Cloud Run's 120 s limit
 
 // Flash-Lite first (the big Flash models hung for weeks on this key), then the fallbacks (same list as lib/gemini.server.ts)
@@ -292,6 +295,7 @@ export async function POST(request: NextRequest) {
     let result: Awaited<ReturnType<NonNullable<typeof chat>['sendMessage']>> | null = null;
     let lastError: unknown = null;
     for (const modelName of CHAT_MODELS) {
+      await consumeAiCall('chatbot'); // every request to Google counts against the free-tier cap
       const model = genAI.getGenerativeModel(
         { model: modelName, systemInstruction, tools: [BOOK_SLOT_TOOL] },
         { timeout: CHAT_TIMEOUT_MS, baseUrl: process.env.GEMINI_BASE_URL || undefined }
@@ -343,6 +347,9 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ success: true, reply });
   } catch (error) {
+    if (error instanceof AIUnavailableError) {
+      return NextResponse.json({ success: false, error: error.message }, { status: 503 });
+    }
     console.error('Chatbot error:', error);
     return NextResponse.json(
       { success: false, error: 'Sorry, the assistant is having trouble right now. Please try again or WhatsApp us at +91 9342090194.' },

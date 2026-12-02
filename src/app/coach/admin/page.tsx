@@ -26,11 +26,13 @@ interface Row {
 // Staff view: every member's recent AI plans and how much they've completed.
 export default function CoachAdminPage() {
   const [rows, setRows] = useState<Row[] | null>(null);
+  // Today's Gemini requests against the free-tier cap (coach plans, chats and the chatbot together)
+  const [usage, setUsage] = useState<{ used: number; limit: number } | null>(null);
 
   useEffect(() => {
     fetch("/api/coach/plans?all=1")
       .then((r) => r.json())
-      .then((d) => setRows(d.plans || []))
+      .then((d) => { setRows(d.plans || []); if (d.usage) setUsage(d.usage); })
       .catch(() => setRows([]));
   }, []);
 
@@ -40,9 +42,14 @@ export default function CoachAdminPage() {
         <AutoAwesome color="primary" />
         <Typography variant="h5" fontWeight={800}>Members' AI plans</Typography>
       </Stack>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: usage ? 0.5 : 2 }}>
         Tap a plan to see it exactly as the member does.
       </Typography>
+      {usage && (
+        <Typography variant="caption" color={usage.used >= usage.limit ? "error.main" : "text.secondary"} sx={{ display: "block", mb: 2 }}>
+          AI requests today: {usage.used} of {usage.limit} (free tier). Coach plans, chats and the website chatbot together; resets at midnight.
+        </Typography>
+      )}
 
       {!rows ? (
         <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}><CircularProgress /></Box>

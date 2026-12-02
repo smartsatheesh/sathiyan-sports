@@ -147,6 +147,7 @@ export async function createPlan(user: { id: string; name?: string | null; role?
   }
 
   const plan = await generateJson<CoachPlanContent>({
+    kind: "plan",
     system: COACH_PERSONA,
     schema: PLAN_SCHEMA,
     contents: [
@@ -181,6 +182,7 @@ export async function chatWithCoach(planDoc: any, message: string) {
   }));
 
   const result = await generateJson<{ reply: string; updatedPlan?: CoachPlanContent }>({
+    kind: "chat",
     system:
       COACH_PERSONA +
       `\n\nThe member's details:\n${describe(planDoc.inputs)}\n\nTheir current plan (JSON):\n${JSON.stringify(planDoc.plan)}\n\n` +
