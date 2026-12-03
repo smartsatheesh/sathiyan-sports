@@ -150,6 +150,9 @@ export default function PerformancePage() {
       <Grid container spacing={1.25} sx={{ mb: 2 }}>
         <Grid item xs={6} sm={3}><Tile label="Sessions" value={String(totals.sessions)} sub={`${totals.training} training · ${totals.matches} match${totals.matches === 1 ? "" : "es"}`} /></Grid>
         <Grid item xs={6} sm={3}><Tile label="Attendance" value={`${board.attendanceDays} day${board.attendanceDays === 1 ? "" : "s"}`} sub="checked in" tone="success" /></Grid>
+        {board.standing && (board.standing.streak > 0 || board.standing.rank) && (
+          <Grid item xs={6} sm={3}><Tile label="Streak" value={`${board.standing.streak} day${board.standing.streak === 1 ? "" : "s"}`} sub={board.standing.rank ? `#${board.standing.rank} this month · best ${board.standing.best}` : `best ${board.standing.best}`} tone="warning" /></Grid>
+        )}
         <Grid item xs={6} sm={3}><Tile label="Minutes" value={String(Math.round(m.minutes || 0))} sub="on the ground" /></Grid>
         <Grid item xs={6} sm={3}><Tile label="Distance" value={fmtMetric("distanceKm", m.distanceKm || 0)} sub="run" /></Grid>
         <Grid item xs={6} sm={3}><Tile label="Squats" value={String(Math.round(m.squats || 0))} sub={m.pushups ? `${Math.round(m.pushups)} push-ups` : undefined} /></Grid>

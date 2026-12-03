@@ -9,6 +9,7 @@ import PerformanceLog from "@/app/models/PerformanceLog";
 import PerformanceNote from "@/app/models/PerformanceNote";
 import Attendance from "@/app/models/Attendance";
 import AttendanceRecord from "@/app/models/AttendanceRecord";
+import { Standing, memberStanding } from "./attendance.server";
 import { toISTDateString } from "@/app/lib/istDate";
 import { isStaff } from "@/app/lib/roles";
 import {
@@ -149,6 +150,8 @@ export interface PlayerBoard {
   logs: LogOut[];
   attendanceDays: number;
   attendanceDates: string[];
+  /** Current streak and this month's rank from the attendance board */
+  standing: Standing;
   notes: NoteOut[];
   metrics: { key: string; label: string; short: string; unit?: string; step?: number; max: number }[];
   canApprove: boolean;
@@ -162,10 +165,11 @@ export async function getPlayerBoard(actor: Actor, userId: string, type: string,
   const user = await (User.findById as any)(userId).select("name champId preferredSport champType").lean();
   if (!user) throw new PerfError("Player not found", 404);
   const period = parsePeriod(type, anchor);
-  const [logs, notes, attendance] = await Promise.all([
+  const [logs, notes, attendance, standing] = await Promise.all([
     (PerformanceLog.find as any)({ userId, date: { $gte: period.from, $lte: period.to } }).sort({ date: -1, createdAt: -1 }).lean(),
     (PerformanceNote.find as any)({ userId }).sort({ date: -1, createdAt: -1 }).limit(30).lean(),
     attendanceDates(user.champId, period.from, period.to),
+    memberStanding(user.champId || ""),
   ]);
   return {
     player: { id: String(user._id), name: user.name || "", champId: user.champId || "", sport: user.preferredSport || "", champType: user.champType || "adult" },
@@ -174,6 +178,7 @@ export async function getPlayerBoard(actor: Actor, userId: string, type: string,
     days: byDay(logs),
     logs: logs.map(logOut),
     attendanceDays: attendance.length,
+    standing,
     attendanceDates: attendance,
     notes: notes.map(noteOut),
     metrics: metricsFor(user.preferredSport).map(({ key, label, short, unit, step, max }) => ({ key, label, short, unit, step, max })),

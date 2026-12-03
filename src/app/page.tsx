@@ -40,6 +40,7 @@ import ScrambleText from "./components/landing/ScrambleText";
 import ScrollBalls from "./components/landing/ScrollBalls";
 import FacilitiesShowcase from "./components/landing/FacilitiesShowcase";
 import BookingChamps, { ChampCard } from "./components/landing/BookingChamps";
+import AttendanceLive, { useAttendanceLive } from "./components/landing/AttendanceLive";
 import { useSiteSettings } from "./hooks/useSiteSettings";
 import { courtPriceLabel, getCourt, waNumber } from "./lib/pricing";
 
@@ -175,6 +176,8 @@ function SathiyanHome() {
   const [products, setProducts] = useState<Product[]>([]);
   const [reviews, setReviews] = useState<{ list: Review[]; average: number | null; count: number }>({ list: [], average: null, count: 0 });
   const [champs, setChamps] = useState<ChampCard[]>([]);
+  // Today's check-ins and the month's attendance champs (first names only), refreshed every minute
+  const live = useAttendanceLive();
 
   useEffect(() => {
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -327,6 +330,14 @@ function SathiyanHome() {
           </Grid>
         </Container>
       </Box>
+
+      {/* ================= LIVE ATTENDANCE ================= */}
+      {live && (live.checkedIn > 0 || live.month.top.length > 0) && (
+        <Container maxWidth="lg" sx={{ pt: { xs: 5, md: 7 }, pb: { xs: 2, md: 3 } }}>
+          <SectionTitle kicker="Live" title="Today at the ground" subtitle="Who's checked in right now and this month's attendance champs. Scan the door QR when you arrive — every day counts, streaks climb." />
+          <AttendanceLive live={live} />
+        </Container>
+      )}
 
       {/* ================= FACILITIES ================= */}
       <FacilitiesShowcase />

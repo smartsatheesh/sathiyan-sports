@@ -4,6 +4,9 @@ import Attendance from '@/app/models/Attendance';
 import User from '@/app/models/User';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/authConfig';
+import { membersByChamp, sessionOut } from '@/app/lib/attendance.server';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
   try {
@@ -43,23 +46,18 @@ export async function GET(request: Request) {
     const skip = (page - 1) * limit;
     
     const [records, total] = await Promise.all([
-      Attendance.find(query)
-        .populate({
-          path: 'champId',
-          select: 'name email phone',
-          model: 'User',
-          localField: 'champId',
-          foreignField: 'champId'
-        })
+      (Attendance.find as any)(query)
         .sort({ date: -1, loginTime: -1 })
         .skip(skip)
-        .limit(limit),
+        .limit(limit)
+        .lean(),
       Attendance.countDocuments(query)
     ]);
+    const info = await membersByChamp(records.map((r: any) => r.champId));
     
     return NextResponse.json({
       success: true,
-      data: records,
+      data: records.map((r: any) => ({ ...sessionOut(r, info), _id: String(r._id), date: r.date, duration: r.duration ?? null })),
       pagination: {
         current: page,
         total: Math.ceil(total / limit),

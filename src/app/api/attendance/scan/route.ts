@@ -2,13 +2,21 @@ import { NextResponse } from 'next/server';
 import { connectToMongoose } from '@/app/server/mongodb';
 import Attendance from '@/app/models/Attendance';
 import User from '@/app/models/User';
+import { firstName, istTime, istToday, minutesBetween } from '@/app/lib/attendance';
+import { dayStats, invalidateAttendanceCache, memberStanding, sessionOut } from '@/app/lib/attendance.server';
 
+export const dynamic = 'force-dynamic';
+
+// The door QR opens /attendance?checkin=1, which posts here with the member's ChampID.
+// First scan of the day checks in. Scanning again while checked in asks before checking out
+// (`confirmLogout: true` does it); scanning after a completed session asks before a second
+// check-in (`checkInAgain: true`). Attendance counts once per day either way.
 export async function POST(request: Request) {
   try {
     await connectToMongoose();
-    
-    const { champId, qrData, mobile, quickAttendance } = await request.json();
-    
+
+    const { champId, qrData, mobile, confirmLogout, checkInAgain } = await request.json();
+
     // Check if this is the universal QR code scan
     if (qrData === 'SATHIYAN_SPORTS_ATTENDANCE') {
       return NextResponse.json({
@@ -18,7 +26,7 @@ export async function POST(request: Request) {
         requiresChampId: true
       });
     }
-    
+
     if (!champId) {
       return NextResponse.json(
         { success: false, message: 'ChampID is required' },
@@ -26,8 +34,8 @@ export async function POST(request: Request) {
       );
     }
 
-    const upperChampId = champId.toUpperCase().trim();
-    
+    const upperChampId = String(champId).toUpperCase().trim();
+
     // Verify user exists
     const user = await (User.findOne as any)({ champId: upperChampId });
     if (!user) {
@@ -45,93 +53,88 @@ export async function POST(request: Request) {
       );
     }
 
-    const today = new Date().toISOString().split('T')[0];
-    
-    // Check for today's attendance (completed sessions)
-    const todayAttendance = await Attendance.findOne({
-      champId: upperChampId,
-      date: today,
-      status: 'completed'
-    });
-    
-    // Check for active session
+    const today = istToday();
+    const name = firstName(user.name) || user.name;
+    const info = new Map([[upperChampId, { champId: upperChampId, name: user.name, sport: user.preferredSport || '', champType: user.champType || '', subscribed: user.subscribed === 'yes', userId: String(user._id) }]]);
+    const person = { champId: upperChampId, name: user.name, mobile: user.mobile };
+
+    // An open session: ask before checking out
     const activeSession = await Attendance.findActiveSession(upperChampId, today);
-    
-    // Check if user can attend multiple times (flexible attendance)
-    const canAttendMultiple = user.mode === 'flexible' || user.flexibleAttendance === true;
-    
     if (activeSession) {
-      // User is logging out
+      const minutesIn = minutesBetween(activeSession.loginTime, new Date());
+      if (!confirmLogout) {
+        return NextResponse.json({
+          success: true,
+          action: 'already_in',
+          message: `${name}, you checked in at ${istTime(activeSession.loginTime)} (${minutesIn} min ago). Check out now?`,
+          data: { ...person, loginTime: activeSession.loginTime, minutesIn, sessionId: activeSession._id },
+        });
+      }
       await activeSession.markLogout(false);
-      
+      invalidateAttendanceCache();
+      const [standing, stats] = await Promise.all([memberStanding(upperChampId), dayStats(today)]);
       return NextResponse.json({
         success: true,
         action: 'logout',
-        message: `Goodbye ${user.name}! Session completed.`,
+        message: `Bye ${name}! ${istTime(activeSession.loginTime)} – ${istTime(activeSession.logoutTime!)}. See you tomorrow.`,
         data: {
-          champId: upperChampId,
-          name: user.name,
-          mobile: user.mobile,
+          ...person,
           loginTime: activeSession.loginTime,
           logoutTime: activeSession.logoutTime,
           duration: activeSession.duration,
           sessionId: activeSession._id,
-          canAttendMultiple
-        }
-      });
-    } else if (todayAttendance && !canAttendMultiple) {
-      // User already has attendance for today and doesn't have flexible option
-      return NextResponse.json({
-        success: false,
-        action: 'duplicate_not_allowed',
-        message: `${user.name}, you have already marked attendance today. Contact admin for flexible attendance option.`,
-        data: {
-          champId: upperChampId,
-          name: user.name,
-          mobile: user.mobile,
-          lastAttendanceDate: todayAttendance.date,
-          canAttendMultiple
-        }
-      }, { status: 400 });
-    } else {
-      // User is logging in (either first time today or has flexible attendance)
-      const newSession = new Attendance({
-        champId: upperChampId,
-        loginTime: new Date(),
-        date: today,
-        status: 'active'
-      });
-      
-      await newSession.save();
-      
-      const attendanceType = todayAttendance ? 'additional' : 'first';
-      const message = attendanceType === 'additional' 
-        ? `Welcome back ${user.name}! Additional attendance marked.`
-        : `Welcome ${user.name}! Attendance marked.`;
-      
-      return NextResponse.json({
-        success: true,
-        action: 'login',
-        message,
-        data: {
-          champId: upperChampId,
-          name: user.name,
-          mobile: user.mobile,
-          loginTime: newSession.loginTime,
-          sessionId: newSession._id,
-          canAttendMultiple,
-          attendanceType
-        }
+        },
+        standing,
+        today: { checkedIn: stats.summary.checkedIn, onGround: stats.summary.onGround },
       });
     }
-    
+
+    // Already done for the day: ask before a second session (the day still counts once)
+    const doneToday = await (Attendance.findOne as any)({ champId: upperChampId, date: today, status: 'completed' }).sort({ loginTime: -1 });
+    if (doneToday && !checkInAgain) {
+      const standing = await memberStanding(upperChampId);
+      const last = sessionOut(doneToday, info);
+      return NextResponse.json({
+        success: true,
+        action: 'already_done',
+        message: `${name}, you're already marked present today (${istTime(last.loginTime)} – ${istTime(last.logoutTime!)}). Check in again?`,
+        data: { ...person, loginTime: last.loginTime, logoutTime: last.logoutTime, duration: last.minutes, sessionId: last.id },
+        standing,
+      });
+    }
+
+    const newSession = new Attendance({
+      champId: upperChampId,
+      loginTime: new Date(),
+      date: today,
+      status: 'active'
+    });
+    await newSession.save();
+    invalidateAttendanceCache();
+
+    const [standing, stats] = await Promise.all([memberStanding(upperChampId), dayStats(today)]);
+    const cheer = standing.streak >= 2 ? ` ${standing.streak} days in a row 🔥` : '';
+    return NextResponse.json({
+      success: true,
+      action: 'login',
+      message: doneToday ? `Welcome back ${name}! Checked in again.` : `Welcome ${name}! Attendance marked.${cheer}`,
+      data: {
+        ...person,
+        loginTime: newSession.loginTime,
+        sessionId: newSession._id,
+        attendanceType: doneToday ? 'additional' : 'first',
+      },
+      standing,
+      today: { checkedIn: stats.summary.checkedIn, onGround: stats.summary.onGround },
+    });
+
   } catch (error: any) {
     console.error('Attendance scan error:', error);
     return NextResponse.json(
-      { 
-        success: false, 
+      {
+        success: false,
         message: 'Failed to process attendance',
-        error: error.message 
+        error: error.message
       },
       { status: 500 }
     );

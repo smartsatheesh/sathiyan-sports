@@ -1,5 +1,4 @@
 import mongoose from 'mongoose';
-import { MEMBER_SPORTS } from '../lib/pricing';
 
 export interface IAttendanceRecord extends mongoose.Document {
   date: string; // YYYY-MM-DD format
@@ -42,16 +41,17 @@ const attendanceRecordSchema = new mongoose.Schema<IAttendanceRecord>({
   },
   studentEmail: {
     type: String,
-    required: [true, 'Student email is required']
+    default: ''
   },
+  // The member's sport (one of MEMBER_SPORTS) or 'General' when they haven't picked one
   sport: {
     type: String,
-    required: [true, 'Sport is required'],
-    enum: MEMBER_SPORTS
+    default: 'General'
   },
+  // Attendance is per day; the member's usual batch is kept for the filters only
   timeSlot: {
     type: String,
-    required: [true, 'Time slot is required']
+    default: 'Day'
   },
   isPresent: {
     type: Boolean,
@@ -69,7 +69,7 @@ const attendanceRecordSchema = new mongoose.Schema<IAttendanceRecord>({
     },
     email: {
       type: String,
-      required: true
+      default: ''
     },
     role: {
       type: String,

@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { istDate, istToday } from '../lib/attendance';
 
 export interface IAttendance extends mongoose.Document {
   champId: string;
@@ -75,9 +76,9 @@ AttendanceSchema.index({ champId: 1, status: 1, date: 1 });
 
 // Pre-save middleware to set date and calculate duration
 AttendanceSchema.pre('save', function(next) {
-  // Set date field based on loginTime
+  // Set date field (IST calendar day) based on loginTime
   if (this.loginTime && !this.date) {
-    this.date = this.loginTime.toISOString().split('T')[0];
+    this.date = istDate(this.loginTime);
   }
   
   // Calculate duration if logout time is set
@@ -100,7 +101,7 @@ AttendanceSchema.methods.markLogout = function(isAuto: boolean = false) {
 
 // Static method to find active session for a ChampID
 AttendanceSchema.statics.findActiveSession = function(champId: string, date?: string) {
-  const queryDate = date || new Date().toISOString().split('T')[0];
+  const queryDate = date || istToday();
   return this.findOne({
     champId: champId.toUpperCase(),
     date: queryDate,
@@ -110,7 +111,7 @@ AttendanceSchema.statics.findActiveSession = function(champId: string, date?: st
 
 // Static method to get daily stats
 AttendanceSchema.statics.getDailyStats = function(date?: string) {
-  const queryDate = date || new Date().toISOString().split('T')[0];
+  const queryDate = date || istToday();
   
   return this.aggregate([
     { $match: { date: queryDate } },
@@ -143,13 +144,17 @@ AttendanceSchema.statics.getUserHistory = function(champId: string, limit: numbe
   .limit(limit);
 };
 
+// Sessions still open this long after check-in are closed by the midnight cron or the
+// staff "Auto logout" button (a coaching session or a match runs up to about three hours).
+export const AUTO_LOGOUT_MS = 3 * 60 * 60 * 1000;
+
 // Static method for auto-logout expired sessions
 AttendanceSchema.statics.autoLogoutExpiredSessions = async function() {
-  const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
+  const cutoff = new Date(Date.now() - AUTO_LOGOUT_MS);
   
   const expiredSessions = await this.find({
     status: 'active',
-    loginTime: { $lt: oneHourAgo }
+    loginTime: { $lt: cutoff }
   });
   
   const results = [];

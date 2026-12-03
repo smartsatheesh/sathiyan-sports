@@ -28,10 +28,10 @@ const WRITE = ["POST", "PUT", "PATCH", "DELETE"];
 // First matching rule wins, so list the more specific paths first.
 const API_RULES: Rule[] = [
   // Members can check in / look up their own QR without staff
-  { pattern: /^\/api\/attendance\/(check-mobile|scan)$/, access: "public" },
-  { pattern: /^\/api\/attendance\/qr$/, access: "user" },
+  { pattern: /^\/api\/attendance\/(check-mobile|scan|live)$/, access: "public" }, // live = home page panel, first names only
+  { pattern: /^\/api\/attendance\/(qr|me)$/, access: "user" },
   { pattern: /^\/api\/attendance$/, access: "user" }, // route scopes members to their own records
-  { pattern: /^\/api\/attendance\/(record|stats|summary|universal-qr|auto-logout)$/, access: "staff" },
+  { pattern: /^\/api\/attendance\/(record|stats|summary|universal-qr|auto-logout|board)$/, access: "staff" },
   { pattern: /^\/api\/attendance\//, access: "admin" },
 
   { pattern: /^\/api\/admin\/(fees|payments|club|settings)(\/|$)/, access: "clubAdmin" },

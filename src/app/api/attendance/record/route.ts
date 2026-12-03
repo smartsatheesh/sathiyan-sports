@@ -4,6 +4,8 @@ import { authOptions } from '@/app/lib/authConfig';
 import { connectToMongoose } from '@/app/server/mongodb';
 import User from '@/app/models/User';
 import AttendanceRecord from '@/app/models/AttendanceRecord';
+import Attendance from '@/app/models/Attendance';
+import { invalidateAttendanceCache } from '@/app/lib/attendance.server';
 import { clubFilter, DEFAULT_CLUB } from '@/app/lib/clubs';
 import { CLASS_SPORTS } from '@/app/lib/pricing';
 
@@ -65,32 +67,56 @@ export async function GET(req: NextRequest) {
       .select('_id champId name email champType preferredSport preferredTimeSlot')
       .lean();
 
-    // Fetch existing attendance records for this date
-    const attendanceQuery: any = { date };
-    if (sport) attendanceQuery.sport = sport;
-    if (timeSlot) attendanceQuery.timeSlot = timeSlot;
+    // Register marks and door-QR check-ins for the day. Attendance is per day: a QR
+    // check-in at any time makes the member present, whatever their usual batch.
+    const [existingRecords, sessions] = await Promise.all([
+      (AttendanceRecord.find as any)({ date }).lean(),
+      (Attendance.find as any)({ date }).sort({ loginTime: 1 }).lean(),
+    ]);
 
-    const existingRecords = await (AttendanceRecord.find as any)(attendanceQuery)
-      .lean();
+    const recordMap = new Map<string, any>();
+    existingRecords.forEach((record: any) => recordMap.set(String(record.champId).toUpperCase(), record));
+    // First check-in and last check-out of the day per member
+    const checkIns = new Map<string, { loginTime: string; logoutTime: string | null; status: 'active' | 'completed'; sessions: number }>();
+    for (const s of sessions) {
+      const id = String(s.champId).toUpperCase();
+      const prev = checkIns.get(id);
+      const out = s.logoutTime ? new Date(s.logoutTime).toISOString() : null;
+      if (!prev) checkIns.set(id, { loginTime: new Date(s.loginTime).toISOString(), logoutTime: out, status: s.status === 'active' ? 'active' : 'completed', sessions: 1 });
+      else checkIns.set(id, { ...prev, logoutTime: s.status === 'active' ? null : out, status: s.status === 'active' ? 'active' : prev.status === 'active' ? 'active' : 'completed', sessions: prev.sessions + 1 });
+    }
 
-    // Map existing records for quick lookup
-    const recordMap = new Map();
-    existingRecords.forEach((record: any) => {
-      recordMap.set(record.champId, record);
-    });
+    const row = (student: any, member: boolean) => {
+      const id = String(student.champId || '').toUpperCase();
+      const record = recordMap.get(id);
+      const checkIn = checkIns.get(id) || null;
+      return {
+        _id: student._id,
+        champId: id,
+        name: student.name,
+        email: student.email || '',
+        category: student.champType,
+        sport: student.preferredSport || '',
+        timeSlot: student.preferredTimeSlot || '',
+        isPresent: Boolean(checkIn) || Boolean(record?.isPresent),
+        source: checkIn ? 'qr' : record?.isPresent ? 'register' : null,
+        checkIn,
+        notes: record?.notes || '',
+        member,
+      };
+    };
+    const studentsWithAttendance = students.map((s: any) => row(s, true));
 
-    // Merge student data with attendance records
-    const studentsWithAttendance = students.map((student: any) => ({
-      _id: student._id,
-      champId: student.champId,
-      name: student.name,
-      email: student.email,
-      category: student.champType,
-      sport: student.preferredSport,
-      timeSlot: student.preferredTimeSlot,
-      isPresent: recordMap.has(student.champId) ? recordMap.get(student.champId).isPresent : false,
-      notes: recordMap.has(student.champId) ? recordMap.get(student.champId).notes : ''
-    }));
+    // Members who scanned today but aren't on the current list (lapsed fee, other filters)
+    const listed = new Set(studentsWithAttendance.map((s: any) => s.champId));
+    const extraIds = Array.from(checkIns.keys()).filter((id) => !listed.has(id));
+    if (extraIds.length > 0 && !sport && !timeSlot && !category) {
+      const extras = await (User.find as any)({ champId: { $in: extraIds } })
+        .select('_id champId name email champType preferredSport preferredTimeSlot')
+        .lean();
+      for (const u of extras) studentsWithAttendance.push(row(u, false));
+    }
+    studentsWithAttendance.sort((a: any, b: any) => String(a.name).localeCompare(String(b.name)));
 
     // Filter options come from all members, so picking one filter doesn't shrink the others
     const allStudents = await (User.find as any)(baseQuery).select('preferredSport preferredTimeSlot').lean();
@@ -154,26 +180,26 @@ export async function POST(req: NextRequest) {
     for (const record of attendanceRecords) {
       const { champId, studentName, studentEmail, sport, timeSlot, isPresent, notes } = record;
 
-      if (!champId || !studentName || !studentEmail || !sport || !timeSlot) {
+      if (!champId || !studentName) {
         continue;
       }
 
       // Upsert attendance record
       const updatedRecord = await (AttendanceRecord.findOneAndUpdate as any)(
-        { date, champId },
+        { date, champId: String(champId).toUpperCase() },
         {
           date,
-          champId,
+          champId: String(champId).toUpperCase(),
           studentName,
-          studentEmail,
-          sport,
-          timeSlot,
-          isPresent,
-          notes: notes || '',
+          studentEmail: studentEmail || '',
+          sport: sport || 'General',
+          timeSlot: timeSlot || 'Day',
+          isPresent: Boolean(isPresent),
+          notes: String(notes || '').slice(0, 300),
           markedBy: {
             id: session.user.id,
-            name: session.user.name,
-            email: session.user.email,
+            name: session.user.name || '',
+            email: session.user.email || '',
             role: session.user.role
           },
           markedAt: new Date()
@@ -183,6 +209,7 @@ export async function POST(req: NextRequest) {
 
       results.push(updatedRecord);
     }
+    invalidateAttendanceCache();
 
     return NextResponse.json({
       success: true,

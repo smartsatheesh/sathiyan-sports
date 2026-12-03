@@ -1,65 +1,50 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+// Staff attendance: a per-day register (door-QR check-ins merged with the coach's marks, with
+// a name search), the live picture for a day, and the month board — days, streaks, full
+// attendance — the kids compete on.
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
 import {
-  Container,
-  Grid,
-  Paper,
-  Typography,
+  Alert,
   Box,
+  Button,
   Card,
-  CardContent,
+  Checkbox,
+  Chip,
+  CircularProgress,
+  Container,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  FormControl,
+  Grid,
+  IconButton,
+  InputAdornment,
+  InputLabel,
+  MenuItem,
+  Paper,
+  Select,
+  Stack,
+  Tab,
   Table,
   TableBody,
   TableCell,
   TableContainer,
   TableHead,
   TableRow,
-  Chip,
-  Button,
-  TextField,
-  FormControl,
-  InputLabel,
-  Select,
-  MenuItem,
-  Alert,
-  CircularProgress,
-  IconButton,
-  Tooltip,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  Checkbox,
   Tabs,
-  Tab,
+  TextField,
+  Tooltip,
+  Typography,
 } from '@mui/material';
-import { format } from 'date-fns';
-import {
-  Refresh,
-  Download,
-  AccessTime,
-  People,
-  TrendingUp,
-  Warning,
-  CheckCircle,
-  ExitToApp,
-  History,
-  SaveOutlined
-} from '@mui/icons-material';
-
-interface AttendanceRecord {
-  _id: string;
-  champId: string;
-  loginTime: string;
-  logoutTime?: string;
-  duration?: number;
-  status: 'active' | 'completed';
-  isAutoLogout?: boolean;
-  date: string;
-}
+import { ChevronLeft, ChevronRight, Download, History, QrCode2, Refresh, SaveOutlined, Search, Warning, WhatsApp } from '@mui/icons-material';
+import { isStaff } from '@/app/lib/roles';
+import { fmtMinutes, isMonth, istToday, monthLabel, monthOf, nextMonth, prevMonth, shortDate } from '@/app/lib/attendance';
+import type { DayStats, SessionOut } from '@/app/lib/attendance.server';
+import type { MonthBoard } from '@/app/lib/attendance';
 
 interface Student {
   _id: string;
@@ -70,411 +55,479 @@ interface Student {
   sport: string;
   timeSlot: string;
   isPresent: boolean;
+  source: 'qr' | 'register' | null;
+  checkIn: { loginTime: string; logoutTime: string | null; status: 'active' | 'completed'; sessions: number } | null;
   notes: string;
+  member: boolean;
 }
 
 const CATEGORIES = [
-  { value: "kids", label: "Kids" },
-  { value: "adult", label: "Adult" },
-  { value: "veteran", label: "Veteran" },
+  { value: 'kids', label: 'Kids' },
+  { value: 'adult', label: 'Adult' },
+  { value: 'veteran', label: 'Veteran' },
+  { value: 'ladies', label: 'Ladies' },
 ];
+const categoryLabel = (v?: string) => CATEGORIES.find((c) => c.value === v)?.label || '';
 
-interface Filters {
-  sports: string[];
-  timeSlots: string[];
+const fmtTime = (iso: string) => new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+
+function Tile({ label, value, sub, tone }: { label: string; value: string | number; sub?: string; tone?: 'success' | 'warning' | 'info' | 'error' }) {
+  return (
+    <Card variant="outlined" sx={{ p: 1.25, height: '100%' }}>
+      <Typography variant="caption" color="text.secondary">{label}</Typography>
+      <Typography sx={{ fontWeight: 800, fontSize: '1.4rem', lineHeight: 1.2, color: tone ? `${tone}.main` : 'text.primary' }}>{value}</Typography>
+      {sub && <Typography variant="caption" color="text.secondary" display="block">{sub}</Typography>}
+    </Card>
+  );
 }
 
 export default function AdminAttendancePage() {
   const { data: session, status } = useSession();
   const router = useRouter();
-  const [tabValue, setTabValue] = useState(0);
-  const [selectedDate, setSelectedDate] = useState(format(new Date(), "yyyy-MM-dd"));
-  const [selectedSport, setSelectedSport] = useState("");
-  const [selectedCategory, setSelectedCategory] = useState("");
-  const [selectedTimeSlot, setSelectedTimeSlot] = useState("");
-  const [students, setStudents] = useState<Student[]>([]);
-  const [filters, setFilters] = useState<Filters>({ sports: [], timeSlots: [] });
-  const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [selectAll, setSelectAll] = useState(false);
-  const [summary, setSummary] = useState({ total: 0, present: 0, absent: 0 });
-  const [message, setMessage] = useState("");
-  const [messageType, setMessageType] = useState<"success" | "error" | "info">("info");
-  const [stats, setStats] = useState<any>(null);
-  const [records, setRecords] = useState<AttendanceRecord[]>([]);
-  const [statsLoading, setStatsLoading] = useState(true);
-  const [filterChampId, setFilterChampId] = useState('');
-  const [viewDialogOpen, setViewDialogOpen] = useState(false);
-  const [selectedUser, setSelectedUser] = useState<string>('');
-  const [userHistory, setUserHistory] = useState<AttendanceRecord[]>([]);
-  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [tab, setTab] = useState(0);
+  const [date, setDate] = useState(istToday());
+  const [message, setMessage] = useState('');
+  const [messageType, setMessageType] = useState<'success' | 'error' | 'info'>('info');
 
   useEffect(() => {
-    if (status === "loading") return;
-    if (!session) {
-      router.push("/auth/login?callbackUrl=/admin/attendance");
-      return;
-    }
-    if (session.user?.role !== "admin" && session.user?.role !== "coach") {
-      router.push("/");
-    }
+    if (status === 'loading') return;
+    if (!session) router.push('/auth/login?callbackUrl=/admin/attendance');
+    else if (!isStaff(session.user?.role)) router.push('/');
   }, [session, status, router]);
 
-  const fetchStudents = async () => {
+  // ---------- day register ----------
+  const [q, setQ] = useState('');
+  const [category, setCategory] = useState('');
+  const [sport, setSport] = useState('');
+  const [timeSlot, setTimeSlot] = useState('');
+  const [students, setStudents] = useState<Student[]>([]);
+  const [filters, setFilters] = useState<{ sports: string[]; timeSlots: string[] }>({ sports: [], timeSlots: [] });
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const fetchStudents = useCallback(async () => {
     setLoading(true);
     try {
-      const params = new URLSearchParams({
-        date: selectedDate,
-        ...(selectedCategory && { category: selectedCategory }),
-        ...(selectedSport && { sport: selectedSport }),
-        ...(selectedTimeSlot && { timeSlot: selectedTimeSlot }),
-      });
-      const response = await fetch(`/api/attendance/record?${params}`);
-      const data = await response.json();
+      const params = new URLSearchParams({ date, ...(category && { category }), ...(sport && { sport }), ...(timeSlot && { timeSlot }) });
+      const res = await fetch(`/api/attendance/record?${params}`);
+      const data = await res.json();
       if (data.success) {
         setStudents(data.students || []);
         setFilters(data.filters || { sports: [], timeSlots: [] });
-        setSelectAll(false);
-        updateSummary(data.students || []);
-        setMessage(`Loaded ${data.students?.length || 0} students`);
-        setMessageType("info");
       } else {
-        setMessage(data.error || "Failed to load students");
-        setMessageType("error");
+        setMessage(data.error || 'Failed to load members');
+        setMessageType('error');
       }
-    } catch (error) {
-      setMessage("Error loading students");
-      setMessageType("error");
+    } catch {
+      setMessage('Error loading members');
+      setMessageType('error');
     } finally {
       setLoading(false);
     }
-  };
+  }, [date, category, sport, timeSlot]);
 
-  const updateSummary = (studentList: Student[]) => {
-    const total = studentList.length;
-    const present = studentList.filter((s) => s.isPresent).length;
-    setSummary({ total, present, absent: total - present });
-  };
+  useEffect(() => {
+    if (tab === 0 && status === 'authenticated') fetchStudents();
+  }, [tab, status, fetchStudents]);
 
-  const toggleStudent = (index: number) => {
-    const updated = [...students];
-    updated[index].isPresent = !updated[index].isPresent;
-    setStudents(updated);
-    updateSummary(updated);
-  };
+  const visible = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    if (!needle) return students;
+    return students.filter((s) => s.name.toLowerCase().includes(needle) || s.champId.toLowerCase().includes(needle));
+  }, [students, q]);
+  const summary = useMemo(() => ({
+    total: students.length,
+    present: students.filter((s) => s.isPresent).length,
+    qr: students.filter((s) => s.source === 'qr').length,
+    onGround: students.filter((s) => s.checkIn?.status === 'active').length,
+  }), [students]);
 
-  const handleSelectAll = () => {
-    const newState = !selectAll;
-    setSelectAll(newState);
-    const updated = students.map((s) => ({ ...s, isPresent: newState }));
-    setStudents(updated);
-    updateSummary(updated);
-  };
-
-  const updateNotes = (index: number, notes: string) => {
-    const updated = [...students];
-    updated[index].notes = notes;
-    setStudents(updated);
+  const setPresent = (champId: string, isPresent: boolean) => setStudents((list) => list.map((s) => (s.champId === champId ? { ...s, isPresent } : s)));
+  const setNotes = (champId: string, notes: string) => setStudents((list) => list.map((s) => (s.champId === champId ? { ...s, notes } : s)));
+  const markVisible = (isPresent: boolean) => {
+    const ids = new Set(visible.map((s) => s.champId));
+    setStudents((list) => list.map((s) => (ids.has(s.champId) ? { ...s, isPresent: s.source === 'qr' ? true : isPresent } : s)));
   };
 
   const saveAttendance = async () => {
     setSaving(true);
     try {
-      const response = await fetch("/api/attendance/record", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
+      const res = await fetch('/api/attendance/record', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          date: selectedDate,
-          attendanceRecords: students.map((s) => ({
-            champId: s.champId,
-            studentName: s.name,
-            studentEmail: s.email,
-            sport: s.sport,
-            timeSlot: s.timeSlot,
-            isPresent: s.isPresent,
-            notes: s.notes,
-          })),
+          date,
+          attendanceRecords: students.map((s) => ({ champId: s.champId, studentName: s.name, studentEmail: s.email, sport: s.sport, timeSlot: s.timeSlot, isPresent: s.isPresent, notes: s.notes })),
         }),
       });
-      const data = await response.json();
+      const data = await res.json();
       if (data.success) {
-        setMessage(`✅ Attendance saved for ${data.count} students on ${selectedDate}`);
-        setMessageType("success");
+        setMessage(`Saved: ${summary.present} present of ${students.length} on ${shortDate(date)}`);
+        setMessageType('success');
+        fetchStudents();
       } else {
-        setMessage(data.error || "Failed to save attendance");
-        setMessageType("error");
+        setMessage(data.error || 'Failed to save attendance');
+        setMessageType('error');
       }
-    } catch (error) {
-      setMessage("Error saving attendance");
-      setMessageType("error");
+    } catch {
+      setMessage('Error saving attendance');
+      setMessageType('error');
     } finally {
       setSaving(false);
     }
   };
 
+  // ---------- live & stats ----------
+  const [stats, setStats] = useState<DayStats | null>(null);
+  const [statsLoading, setStatsLoading] = useState(false);
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [history, setHistory] = useState<{ champId: string; name: string; rows: (SessionOut & { date: string })[] } | null>(null);
+
+  const fetchStats = useCallback(async () => {
+    setStatsLoading(true);
+    try {
+      const res = await fetch(`/api/attendance/stats?date=${date}`);
+      const data = await res.json();
+      if (data.success) setStats(data.data);
+      else { setMessage(data.message || 'Could not load the stats'); setMessageType('error'); }
+    } catch {
+      setMessage('Could not load the stats');
+      setMessageType('error');
+    } finally {
+      setStatsLoading(false);
+    }
+  }, [date]);
+
   useEffect(() => {
-    if (selectedDate && tabValue === 0) fetchStudents();
-  }, [selectedDate, selectedCategory, selectedSport, selectedTimeSlot, tabValue]);
+    if (tab !== 1 || status !== 'authenticated') return;
+    fetchStats();
+    if (!autoRefresh || date !== istToday()) return;
+    const t = setInterval(fetchStats, 30000);
+    return () => clearInterval(t);
+  }, [tab, status, fetchStats, autoRefresh, date]);
 
-  const fetchStats = async () => {
+  const openHistory = async (champId: string, name: string) => {
     try {
-      const response = await fetch(`/api/attendance/stats?date=${selectedDate}`);
-      const result = await response.json();
-      if (result.success) setStats(result.data);
-    } catch (error) {
-      console.error('Error fetching stats:', error);
-    }
-  };
-
-  const fetchRecords = async () => {
-    try {
-      const params = new URLSearchParams({ date: selectedDate, limit: '100' });
-      if (filterChampId) params.append('champId', filterChampId);
-      const response = await fetch(`/api/attendance?${params}`);
-      const result = await response.json();
-      if (result.success) setRecords(result.data);
-    } catch (error) {
-      console.error('Error fetching records:', error);
-    }
-  };
-
-  const fetchUserHistory = async (champId: string) => {
-    try {
-      const response = await fetch(`/api/attendance?champId=${champId}&limit=30`);
-      const result = await response.json();
-      if (result.success) {
-        setUserHistory(result.data);
-        setSelectedUser(champId);
-        setViewDialogOpen(true);
-      }
-    } catch (error) {
-      console.error('Error fetching user history:', error);
+      const res = await fetch(`/api/attendance?champId=${encodeURIComponent(champId)}&limit=40`);
+      const data = await res.json();
+      if (data.success) setHistory({ champId, name, rows: data.data });
+    } catch {
+      /* ignore */
     }
   };
 
   const handleAutoLogout = async () => {
     try {
-      const response = await fetch('/api/attendance/auto-logout', { method: 'POST' });
-      const result = await response.json();
-      if (result.success) await Promise.all([fetchStats(), fetchRecords()]);
-    } catch (error) {
-      console.error('Error processing auto-logout:', error);
+      const res = await fetch('/api/attendance/auto-logout', { method: 'POST' });
+      const data = await res.json();
+      setMessage(data.success ? `Closed ${data.data?.autoLoggedOut || 0} session(s) open for more than 3 hours` : 'Auto logout failed');
+      setMessageType(data.success ? 'info' : 'error');
+      fetchStats();
+    } catch {
+      setMessage('Auto logout failed');
+      setMessageType('error');
     }
   };
 
-  const exportData = () => {
-    const csvContent = [
-      ['ChampID', 'Login Time', 'Logout Time', 'Duration', 'Status', 'Date'],
-      ...records.map((r) => [r.champId, new Date(r.loginTime).toLocaleString(), r.logoutTime ? new Date(r.logoutTime).toLocaleString() : '-', r.duration || '-', r.status, r.date])
-    ].map((r) => r.join(',')).join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv' });
+  const exportCsv = () => {
+    if (!stats) return;
+    const rows = [['Name', 'ChampID', 'In', 'Out', 'Minutes', 'Status', 'Date'], ...stats.sessions.map((s) => [s.name, s.champId, fmtTime(s.loginTime), s.logoutTime ? fmtTime(s.logoutTime) : '', String(s.minutes), s.status, stats.date])];
+    const blob = new Blob([rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n')], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `attendance_${selectedDate}.csv`;
+    a.download = `attendance_${stats.date}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
-  const formatTime = (d: string) => new Date(d).toLocaleTimeString();
-  const formatDuration = (m: number) => {
-    const h = Math.floor(m / 60);
-    return h > 0 ? `${h}h ${m % 60}m` : `${m}m`;
-  };
+  // ---------- champs ----------
+  const [month, setMonth] = useState(monthOf(istToday()));
+  const [board, setBoard] = useState<MonthBoard | null>(null);
+  const [boardLoading, setBoardLoading] = useState(false);
 
   useEffect(() => {
-    if (tabValue === 1 && selectedDate) {
-      setStatsLoading(true);
-      Promise.all([fetchStats(), fetchRecords()]).then(() => setStatsLoading(false));
-    }
-  }, [selectedDate, filterChampId, tabValue]);
+    if (tab !== 2 || status !== 'authenticated' || !isMonth(month)) return;
+    setBoardLoading(true);
+    fetch(`/api/attendance/board?month=${month}`)
+      .then((r) => r.json())
+      .then((d) => (d.success ? setBoard(d.board) : setMessage(d.error || 'Could not load the board')))
+      .catch(() => setMessage('Could not load the board'))
+      .finally(() => setBoardLoading(false));
+  }, [tab, status, month]);
 
-  if (status === "loading") return <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '400px' }}><CircularProgress /></Box>;
+  const shareBoard = () => {
+    if (!board) return;
+    const top = board.rows.slice(0, 5).map((r, i) => `${['🥇', '🥈', '🥉', '4.', '5.'][i]} ${r.name} – ${r.days} day${r.days === 1 ? '' : 's'}${r.streak > 1 ? ` (${r.streak} in a row 🔥)` : ''}`);
+    const full = board.rows.filter((r) => r.full).map((r) => r.name);
+    const text = [`🏆 Sathiyan Sports attendance champs – ${board.label}`, '', ...top, ...(full.length ? ['', `✅ Full attendance: ${full.join(', ')}`] : []), '', 'Keep coming and your name goes up here!'].join('\n');
+    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
+  };
+
+  if (status !== 'authenticated' || !isStaff(session?.user?.role)) {
+    return <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 400 }}><CircularProgress /></Box>;
+  }
+
+  const isToday = date === istToday();
+  const weekMax = Math.max(1, ...(stats?.week.map((w) => w.people) || [1]));
 
   return (
-    <Container maxWidth="lg" sx={{ py: 4, mt: 8 }}>
-      <Box sx={{ mb: 3 }}>
-        <Typography variant="h4" sx={{ mb: 2, fontWeight: 600 }}>📋 Attendance Management</Typography>
-        <Typography variant="subtitle2" color="text.secondary">Role: {session?.user?.role} • {session?.user?.name}</Typography>
-      </Box>
+    <Container maxWidth="lg" sx={{ py: { xs: 2, md: 3 } }}>
+      <Stack direction="row" alignItems="flex-start" justifyContent="space-between" sx={{ mb: 1.5 }}>
+        <Box>
+          <Typography variant="h5" fontWeight={800}>Attendance</Typography>
+          <Typography variant="body2" color="text.secondary">Door-QR check-ins and the coach&apos;s register, one list per day</Typography>
+        </Box>
+        <Button size="small" variant="outlined" startIcon={<QrCode2 />} onClick={() => router.push('/admin/universal-qr')} sx={{ flexShrink: 0 }}>Door QR</Button>
+      </Stack>
 
-      {message && <Alert severity={messageType} sx={{ mb: 2 }} onClose={() => setMessage("")}>{message}</Alert>}
+      {message && <Alert severity={messageType} sx={{ mb: 2 }} onClose={() => setMessage('')}>{message}</Alert>}
 
-      <Paper sx={{ mb: 3, borderRadius: 2 }}>
-        <Tabs value={tabValue} onChange={(e, v) => setTabValue(v)} sx={{ borderBottom: 1, borderColor: "divider" }}>
-          <Tab label="📅 Bulk Mark Attendance" />
-          <Tab label="📊 Attendance Stats" />
+      <Paper variant="outlined" sx={{ mb: 2 }}>
+        <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="fullWidth">
+          <Tab label="Day register" />
+          <Tab label="Live & stats" />
+          <Tab label="Champs" />
         </Tabs>
       </Paper>
 
-      {tabValue === 0 && (
+      {tab === 0 && (
         <Box>
-          <Card sx={{ mb: 3 }}>
-            <CardContent>
-              <Typography variant="h6" sx={{ mb: 2 }}>Select Date & Filters</Typography>
-              <Grid container spacing={2} alignItems="flex-end">
-                <Grid item xs={12} sm={6} md={2.4}>
-                  <TextField fullWidth label="Date" type="date" value={selectedDate} onChange={(e) => setSelectedDate(e.target.value)} size="small" />
-                </Grid>
-                <Grid item xs={12} sm={6} md={2.4}>
-                  <FormControl fullWidth size="small">
-                    <InputLabel>Category</InputLabel>
-                    <Select value={selectedCategory} onChange={(e) => setSelectedCategory(e.target.value)} label="Category">
-                      <MenuItem value="">All categories</MenuItem>
-                      {CATEGORIES.map((c) => <MenuItem key={c.value} value={c.value}>{c.label}</MenuItem>)}
-                    </Select>
-                  </FormControl>
-                </Grid>
-                <Grid item xs={12} sm={6} md={2.4}>
-                  <FormControl fullWidth size="small">
-                    <InputLabel>Sport</InputLabel>
-                    <Select value={selectedSport} onChange={(e) => setSelectedSport(e.target.value)} label="Sport">
-                      <MenuItem value="">All Sports</MenuItem>
-                      {filters.sports.map((s) => <MenuItem key={s} value={s}>{s}</MenuItem>)}
-                    </Select>
-                  </FormControl>
-                </Grid>
-                <Grid item xs={12} sm={6} md={2.4}>
-                  <FormControl fullWidth size="small">
-                    <InputLabel>Time Slot</InputLabel>
-                    <Select value={selectedTimeSlot} onChange={(e) => setSelectedTimeSlot(e.target.value)} label="Time Slot">
-                      <MenuItem value="">All Times</MenuItem>
-                      {filters.timeSlots.map((t) => <MenuItem key={t} value={t}>{t}</MenuItem>)}
-                    </Select>
-                  </FormControl>
-                </Grid>
-                <Grid item xs={12} sm={12} md={2.4}>
-                  <Button variant="outlined" fullWidth onClick={fetchStudents} disabled={loading} startIcon={<Refresh />}>Reload</Button>
-                </Grid>
-              </Grid>
-            </CardContent>
-          </Card>
-
-          {students.length > 0 && (
-            <Grid container spacing={2} sx={{ mb: 3 }}>
-              <Grid item xs={12} sm={4}><Card><CardContent sx={{ textAlign: "center" }}><Typography color="textSecondary" variant="body2">Total Students</Typography><Typography variant="h4" sx={{ color: "primary.main" }}>{summary.total}</Typography></CardContent></Card></Grid>
-              <Grid item xs={12} sm={4}><Card><CardContent sx={{ textAlign: "center" }}><Typography color="textSecondary" variant="body2">Present</Typography><Typography variant="h4" sx={{ color: "success.main" }}>{summary.present}</Typography></CardContent></Card></Grid>
-              <Grid item xs={12} sm={4}><Card><CardContent sx={{ textAlign: "center" }}><Typography color="textSecondary" variant="body2">Absent</Typography><Typography variant="h4" sx={{ color: "error.main" }}>{summary.absent}</Typography></CardContent></Card></Grid>
+          <Grid container spacing={1} sx={{ mb: 1.5 }}>
+            <Grid item xs={6} sm={3}><TextField fullWidth label="Date" type="date" value={date} onChange={(e) => e.target.value && setDate(e.target.value)} size="small" InputLabelProps={{ shrink: true }} /></Grid>
+            <Grid item xs={6} sm={3}>
+              <TextField fullWidth size="small" label="Search name or ChampID" value={q} onChange={(e) => setQ(e.target.value)} InputProps={{ startAdornment: <InputAdornment position="start"><Search fontSize="small" /></InputAdornment> }} />
             </Grid>
-          )}
+            <Grid item xs={4} sm={2}>
+              <FormControl fullWidth size="small"><InputLabel>Category</InputLabel>
+                <Select value={category} onChange={(e) => setCategory(e.target.value)} label="Category"><MenuItem value="">All</MenuItem>{CATEGORIES.map((c) => <MenuItem key={c.value} value={c.value}>{c.label}</MenuItem>)}</Select>
+              </FormControl>
+            </Grid>
+            <Grid item xs={4} sm={2}>
+              <FormControl fullWidth size="small"><InputLabel>Sport</InputLabel>
+                <Select value={sport} onChange={(e) => setSport(e.target.value)} label="Sport"><MenuItem value="">All</MenuItem>{filters.sports.map((s) => <MenuItem key={s} value={s}>{s}</MenuItem>)}</Select>
+              </FormControl>
+            </Grid>
+            <Grid item xs={4} sm={2}>
+              <FormControl fullWidth size="small"><InputLabel>Usual batch</InputLabel>
+                <Select value={timeSlot} onChange={(e) => setTimeSlot(e.target.value)} label="Usual batch"><MenuItem value="">Any time</MenuItem>{filters.timeSlots.map((t) => <MenuItem key={t} value={t}>{t}</MenuItem>)}</Select>
+              </FormControl>
+            </Grid>
+          </Grid>
 
-          {loading ? (
-            <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}><CircularProgress /></Box>
-          ) : students.length === 0 ? (
-            <Alert severity="info">No students found for selected date and filters</Alert>
-          ) : (
-            <Paper sx={{ mb: 3 }}>
-              <TableContainer>
-                <Table>
-                  <TableHead sx={{ backgroundColor: "#f5f5f5" }}>
-                    <TableRow><TableCell><Checkbox checked={selectAll} onChange={handleSelectAll} /></TableCell><TableCell>ChampID</TableCell><TableCell>Name</TableCell><TableCell>Category</TableCell><TableCell>Sport</TableCell><TableCell>Time Slot</TableCell><TableCell>Status</TableCell><TableCell>Notes</TableCell></TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {students.map((s, i) => (
-                      <TableRow key={s._id} sx={{ backgroundColor: s.isPresent ? "rgba(76, 175, 80, 0.05)" : "rgba(244, 67, 54, 0.05)" }}>
-                        <TableCell><Checkbox checked={s.isPresent} onChange={() => toggleStudent(i)} /></TableCell>
-                        <TableCell sx={{ fontWeight: 500 }}>{s.champId}</TableCell>
-                        <TableCell>{s.name}</TableCell>
-                        <TableCell>{CATEGORIES.find((c) => c.value === s.category)?.label || "—"}</TableCell>
-                        <TableCell>{s.sport}</TableCell>
-                        <TableCell>{s.timeSlot}</TableCell>
-                        <TableCell><Chip label={s.isPresent ? "Present" : "Absent"} color={s.isPresent ? "success" : "error"} size="small" /></TableCell>
-                        <TableCell><TextField size="small" variant="outlined" value={s.notes} onChange={(e) => updateNotes(i, e.target.value)} placeholder="Add notes..." sx={{ maxWidth: "150px" }} /></TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </TableContainer>
-              <Box sx={{ p: 2, display: "flex", gap: 2, justifyContent: "flex-end" }}>
-                <Button variant="outlined" onClick={() => setSelectAll(false)} disabled={summary.present === 0}>Clear All</Button>
-                <Button variant="outlined" color="success" onClick={handleSelectAll} disabled={summary.present === summary.total}>Select All</Button>
-                <Button variant="contained" color="success" onClick={saveAttendance} disabled={saving || students.length === 0} startIcon={<SaveOutlined />}>{saving ? "Saving..." : "Save Attendance"}</Button>
-              </Box>
-            </Paper>
-          )}
+          <Grid container spacing={1} sx={{ mb: 1.5 }}>
+            <Grid item xs={3}><Tile label="Members" value={summary.total} /></Grid>
+            <Grid item xs={3}><Tile label="Present" value={summary.present} tone="success" /></Grid>
+            <Grid item xs={3}><Tile label="Via QR" value={summary.qr} sub={summary.onGround ? `${summary.onGround} on ground` : undefined} tone="info" /></Grid>
+            <Grid item xs={3}><Tile label="Absent" value={summary.total - summary.present} tone={summary.total - summary.present > 0 ? 'error' : undefined} /></Grid>
+          </Grid>
+
+          <Paper variant="outlined" sx={{ overflowX: 'auto' }}>
+            {loading ? (
+              <Box sx={{ p: 3, textAlign: 'center' }}><CircularProgress size={24} /></Box>
+            ) : visible.length === 0 ? (
+              <Typography variant="body2" color="text.secondary" sx={{ p: 2 }}>{students.length === 0 ? 'No members for this date and filters.' : 'Nobody matches that search.'}</Typography>
+            ) : (
+              <Table size="small">
+                <TableHead>
+                  <TableRow>
+                    <TableCell padding="checkbox"><Checkbox size="small" checked={visible.length > 0 && visible.every((s) => s.isPresent)} indeterminate={visible.some((s) => s.isPresent) && !visible.every((s) => s.isPresent)} onChange={(e) => markVisible(e.target.checked)} /></TableCell>
+                    <TableCell>Member</TableCell>
+                    <TableCell>Check-in</TableCell>
+                    <TableCell>Notes</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {visible.map((s) => (
+                    <TableRow key={s.champId} sx={{ bgcolor: s.isPresent ? 'rgba(76,175,80,0.06)' : undefined }}>
+                      <TableCell padding="checkbox"><Checkbox size="small" checked={s.isPresent} disabled={s.source === 'qr'} onChange={(e) => setPresent(s.champId, e.target.checked)} /></TableCell>
+                      <TableCell>
+                        <Typography variant="body2" fontWeight={700}>{s.name}{!s.member && <Chip size="small" label="not on the list" sx={{ ml: 0.75 }} />}</Typography>
+                        <Typography variant="caption" color="text.secondary">{[s.champId, categoryLabel(s.category), s.sport, s.timeSlot].filter(Boolean).join(' · ')}</Typography>
+                      </TableCell>
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                        {s.checkIn ? (
+                          <Stack direction="row" spacing={0.75} alignItems="center">
+                            <Typography variant="body2">{fmtTime(s.checkIn.loginTime)}{s.checkIn.logoutTime ? ` – ${fmtTime(s.checkIn.logoutTime)}` : ''}</Typography>
+                            {s.checkIn.status === 'active' ? <Chip size="small" color="success" label="on ground" /> : <Chip size="small" variant="outlined" label="QR" />}
+                          </Stack>
+                        ) : s.source === 'register' ? (
+                          <Chip size="small" variant="outlined" label="marked by coach" />
+                        ) : s.isPresent ? (
+                          <Typography variant="caption" color="text.secondary">marking…</Typography>
+                        ) : (
+                          <Typography variant="caption" color="text.secondary">—</Typography>
+                        )}
+                      </TableCell>
+                      <TableCell><TextField size="small" variant="standard" value={s.notes} onChange={(e) => setNotes(s.champId, e.target.value)} placeholder="Note" inputProps={{ maxLength: 300 }} sx={{ minWidth: 120 }} /></TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </Paper>
+          <Stack direction="row" spacing={1} justifyContent="flex-end" sx={{ mt: 1.5 }} flexWrap="wrap" useFlexGap>
+            <Button variant="outlined" size="small" onClick={() => markVisible(false)} disabled={students.length === 0}>Clear</Button>
+            <Button variant="outlined" size="small" color="success" onClick={() => markVisible(true)} disabled={students.length === 0}>Mark all present</Button>
+            <Button variant="contained" color="success" onClick={saveAttendance} disabled={saving || students.length === 0} startIcon={<SaveOutlined />}>{saving ? 'Saving…' : 'Save register'}</Button>
+          </Stack>
+          <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
+            A door-QR check-in at any time of day marks the member present (the batch filter is only their usual time). Tick the rest and save.
+          </Typography>
         </Box>
       )}
 
-      {tabValue === 1 && (
+      {tab === 1 && (
         <Box>
-          <Box mb={4}>
-            <Grid container spacing={2} alignItems="center" mb={3}>
-              <Grid item xs={12} md={3}><TextField label="Date" type="date" value={selectedDate} onChange={(e) => setSelectedDate(e.target.value)} fullWidth size="small" /></Grid>
-              <Grid item xs={12} md={3}><TextField label="Filter by ChampID" value={filterChampId} onChange={(e) => setFilterChampId(e.target.value)} fullWidth size="small" /></Grid>
-              <Grid item xs={12} md={6}>
-                <Box display="flex" gap={1}>
-                  <Button variant="contained" startIcon={<Refresh />} onClick={() => Promise.all([fetchStats(), fetchRecords()])} disabled={statsLoading}>Refresh</Button>
-                  <Button variant="outlined" startIcon={<Download />} onClick={exportData}>Export CSV</Button>
-                  <Button variant="outlined" startIcon={<Warning />} onClick={handleAutoLogout} color="warning">Auto Logout</Button>
-                  <Button variant={autoRefresh ? "contained" : "outlined"} onClick={() => setAutoRefresh(!autoRefresh)} size="small">Auto Refresh: {autoRefresh ? 'ON' : 'OFF'}</Button>
-                </Box>
-              </Grid>
-            </Grid>
-          </Box>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ mb: 1.5 }} alignItems={{ sm: 'center' }}>
+            <TextField label="Date" type="date" value={date} onChange={(e) => e.target.value && setDate(e.target.value)} size="small" InputLabelProps={{ shrink: true }} sx={{ minWidth: 160 }} />
+            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+              <Button size="small" variant="contained" startIcon={<Refresh />} onClick={fetchStats} disabled={statsLoading}>Refresh</Button>
+              <Button size="small" variant={autoRefresh ? 'contained' : 'outlined'} color="inherit" onClick={() => setAutoRefresh((v) => !v)}>Auto {autoRefresh ? 'on' : 'off'}</Button>
+              <Button size="small" variant="outlined" startIcon={<Download />} onClick={exportCsv} disabled={!stats}>CSV</Button>
+              {isToday && <Button size="small" variant="outlined" color="warning" startIcon={<Warning />} onClick={handleAutoLogout}>Auto logout</Button>}
+            </Stack>
+          </Stack>
 
-          {statsLoading && stats === null ? (
-            <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}><CircularProgress /></Box>
+          {!stats ? (
+            <Box sx={{ p: 3, textAlign: 'center' }}><CircularProgress size={24} /></Box>
           ) : (
             <>
-              {stats && (
-                <Grid container spacing={3} mb={4}>
-                  <Grid item xs={12} md={3}><Card><CardContent><Box display="flex" alignItems="center"><People sx={{ fontSize: 40, color: 'primary.main', mr: 2 }} /><Box><Typography color="text.secondary" gutterBottom>Currently Active</Typography><Typography variant="h4">{stats.summary.currentlyActive}</Typography></Box></Box></CardContent></Card></Grid>
-                  <Grid item xs={12} md={3}><Card><CardContent><Box display="flex" alignItems="center"><CheckCircle sx={{ fontSize: 40, color: 'success.main', mr: 2 }} /><Box><Typography color="text.secondary" gutterBottom>Total Sessions Today</Typography><Typography variant="h4">{stats.summary.totalToday}</Typography></Box></Box></CardContent></Card></Grid>
-                  <Grid item xs={12} md={3}><Card><CardContent><Box display="flex" alignItems="center"><AccessTime sx={{ fontSize: 40, color: 'info.main', mr: 2 }} /><Box><Typography color="text.secondary" gutterBottom>Avg Session Time</Typography><Typography variant="h4">{formatDuration(stats.summary.averageSessionTime)}</Typography></Box></Box></CardContent></Card></Grid>
-                  <Grid item xs={12} md={3}><Card><CardContent><Box display="flex" alignItems="center"><TrendingUp sx={{ fontSize: 40, color: 'warning.main', mr: 2 }} /><Box><Typography color="text.secondary" gutterBottom>Total Time Today</Typography><Typography variant="h4">{formatDuration(stats.summary.totalTimeToday)}</Typography></Box></Box></CardContent></Card></Grid>
-                </Grid>
-              )}
+              <Grid container spacing={1} sx={{ mb: 1.5 }}>
+                <Grid item xs={6} sm={3}><Tile label={isToday ? 'Checked in today' : 'Checked in'} value={stats.summary.checkedIn} sub={stats.summary.registerOnly ? `${stats.summary.registerOnly} by register only` : 'people, each once'} tone="success" /></Grid>
+                <Grid item xs={6} sm={3}><Tile label="On the ground now" value={isToday ? stats.summary.onGround : '–'} sub={isToday ? 'open sessions' : 'only for today'} tone="info" /></Grid>
+                <Grid item xs={6} sm={3}><Tile label="Sessions" value={stats.summary.sessions} sub="QR scans" /></Grid>
+                <Grid item xs={6} sm={3}><Tile label="Avg time" value={fmtMinutes(stats.summary.avgMinutes)} sub={`${fmtMinutes(stats.summary.totalMinutes)} in total`} /></Grid>
+              </Grid>
 
-              <Paper sx={{ p: 3 }}>
-                <Box display="flex" justifyContent="space-between" alignItems="center" mb={2}>
-                  <Typography variant="h6">Attendance Records ({records.length})</Typography>
-                  {statsLoading && <CircularProgress size={24} />}
-                </Box>
-                <TableContainer>
+              <Card variant="outlined" sx={{ p: 1.5, mb: 1.5 }}>
+                <Typography variant="caption" color="text.secondary">People per day, last 7 days</Typography>
+                <Stack direction="row" spacing={1} alignItems="flex-end" sx={{ mt: 1, height: 90 }}>
+                  {stats.week.map((w) => (
+                    <Box key={w.date} sx={{ flex: 1, textAlign: 'center' }}>
+                      <Typography variant="caption" fontWeight={700} display="block">{w.people || ''}</Typography>
+                      <Box sx={{ height: `${Math.max(4, (w.people / weekMax) * 56)}px`, bgcolor: w.date === stats.date ? 'primary.main' : 'primary.light', borderRadius: 1, mx: 'auto', width: '70%' }} />
+                      <Typography variant="caption" color="text.secondary" display="block">{shortDate(w.date)}</Typography>
+                    </Box>
+                  ))}
+                </Stack>
+              </Card>
+
+              <Paper variant="outlined" sx={{ overflowX: 'auto' }}>
+                <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ px: 2, pt: 1.5 }}>
+                  <Typography variant="subtitle1" fontWeight={700}>Check-ins ({stats.sessions.length})</Typography>
+                  {statsLoading && <CircularProgress size={18} />}
+                </Stack>
+                {stats.sessions.length === 0 ? (
+                  <Typography variant="body2" color="text.secondary" sx={{ p: 2 }}>No QR check-ins on this day.</Typography>
+                ) : (
                   <Table size="small">
-                    <TableHead><TableRow sx={{ backgroundColor: "#f5f5f5" }}><TableCell>ChampID</TableCell><TableCell>Login Time</TableCell><TableCell>Logout Time</TableCell><TableCell>Duration</TableCell><TableCell>Status</TableCell><TableCell>Actions</TableCell></TableRow></TableHead>
+                    <TableHead><TableRow><TableCell>Member</TableCell><TableCell>In</TableCell><TableCell>Out</TableCell><TableCell align="right">Time</TableCell><TableCell /></TableRow></TableHead>
                     <TableBody>
-                      {records.map((r) => (
-                        <TableRow key={r._id}>
-                          <TableCell><Typography variant="subtitle2">{r.champId}</Typography></TableCell>
-                          <TableCell>{formatTime(r.loginTime)}</TableCell>
-                          <TableCell>{r.logoutTime ? (<Box>{formatTime(r.logoutTime)}{r.isAutoLogout && <Chip label="Auto" size="small" color="warning" sx={{ ml: 1 }} />}</Box>) : <Chip label="Active" color="success" size="small" />}</TableCell>
-                          <TableCell>{r.duration ? formatDuration(r.duration) : '-'}</TableCell>
-                          <TableCell><Chip label={r.status} color={r.status === 'active' ? 'success' : 'default'} size="small" /></TableCell>
-                          <TableCell><Tooltip title="View History"><IconButton size="small" onClick={() => fetchUserHistory(r.champId)}><History /></IconButton></Tooltip></TableCell>
+                      {stats.sessions.map((s) => (
+                        <TableRow key={s.id}>
+                          <TableCell>
+                            <Typography variant="body2" fontWeight={700}>{s.name}</Typography>
+                            <Typography variant="caption" color="text.secondary">{[s.champId, s.sport].filter(Boolean).join(' · ')}</Typography>
+                          </TableCell>
+                          <TableCell sx={{ whiteSpace: 'nowrap' }}>{fmtTime(s.loginTime)}</TableCell>
+                          <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                            {s.logoutTime ? <>{fmtTime(s.logoutTime)}{s.isAutoLogout && <Chip label="auto" size="small" sx={{ ml: 0.5 }} />}</> : <Chip label="on ground" color="success" size="small" />}
+                          </TableCell>
+                          <TableCell align="right">{fmtMinutes(s.minutes)}</TableCell>
+                          <TableCell padding="none"><Tooltip title="History"><IconButton size="small" onClick={() => openHistory(s.champId, s.name)}><History fontSize="small" /></IconButton></Tooltip></TableCell>
                         </TableRow>
                       ))}
                     </TableBody>
                   </Table>
-                </TableContainer>
+                )}
+                {stats.registerOnly.length > 0 && (
+                  <Typography variant="caption" color="text.secondary" sx={{ p: 2, display: 'block' }}>
+                    Marked present in the register without a scan: {stats.registerOnly.map((r) => r.name).join(', ')}
+                  </Typography>
+                )}
               </Paper>
             </>
           )}
 
-          <Dialog open={viewDialogOpen} onClose={() => setViewDialogOpen(false)} maxWidth="md" fullWidth>
-            <DialogTitle>Attendance History - {selectedUser}</DialogTitle>
+          <Dialog open={Boolean(history)} onClose={() => setHistory(null)} maxWidth="sm" fullWidth>
+            <DialogTitle>{history?.name} · {history?.champId}</DialogTitle>
             <DialogContent>
-              <TableContainer>
-                <Table size="small">
-                  <TableHead><TableRow><TableCell>Date</TableCell><TableCell>Login</TableCell><TableCell>Logout</TableCell><TableCell>Duration</TableCell><TableCell>Status</TableCell></TableRow></TableHead>
-                  <TableBody>
-                    {userHistory.map((r) => (
-                      <TableRow key={r._id}>
-                        <TableCell>{r.date}</TableCell>
-                        <TableCell>{formatTime(r.loginTime)}</TableCell>
-                        <TableCell>{r.logoutTime ? formatTime(r.logoutTime) : '-'}</TableCell>
-                        <TableCell>{r.duration ? formatDuration(r.duration) : '-'}</TableCell>
-                        <TableCell><Chip label={r.status} size="small" color={r.status === 'active' ? 'success' : 'default'} /></TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </TableContainer>
+              <Table size="small">
+                <TableHead><TableRow><TableCell>Date</TableCell><TableCell>In</TableCell><TableCell>Out</TableCell><TableCell align="right">Time</TableCell></TableRow></TableHead>
+                <TableBody>
+                  {(history?.rows || []).map((r) => (
+                    <TableRow key={r.id}>
+                      <TableCell>{shortDate(r.date)}</TableCell>
+                      <TableCell>{fmtTime(r.loginTime)}</TableCell>
+                      <TableCell>{r.logoutTime ? fmtTime(r.logoutTime) : <Chip label="open" size="small" color="success" />}</TableCell>
+                      <TableCell align="right">{fmtMinutes(r.minutes)}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
             </DialogContent>
-            <DialogActions>
-              <Button onClick={() => setViewDialogOpen(false)}>Close</Button>
-            </DialogActions>
+            <DialogActions><Button onClick={() => setHistory(null)}>Close</Button></DialogActions>
           </Dialog>
+        </Box>
+      )}
+
+      {tab === 2 && (
+        <Box>
+          <Stack direction="row" alignItems="center" spacing={0.5} sx={{ mb: 1.5 }}>
+            <IconButton size="small" onClick={() => setMonth(prevMonth(month))} aria-label="Previous month"><ChevronLeft /></IconButton>
+            <Typography fontWeight={700} sx={{ flex: 1, textAlign: 'center' }}>{monthLabel(month)}</Typography>
+            <IconButton size="small" onClick={() => setMonth(nextMonth(month))} disabled={nextMonth(month) > monthOf(istToday())} aria-label="Next month"><ChevronRight /></IconButton>
+            <Button size="small" variant="outlined" color="success" startIcon={<WhatsApp />} onClick={shareBoard} disabled={!board || board.rows.length === 0}>Share</Button>
+          </Stack>
+
+          {boardLoading && !board ? (
+            <Box sx={{ p: 3, textAlign: 'center' }}><CircularProgress size={24} /></Box>
+          ) : board ? (
+            <>
+              <Grid container spacing={1} sx={{ mb: 1.5 }}>
+                <Grid item xs={4}><Tile label="Club days" value={board.clubDays} sub={board.through === board.to ? 'in the month' : `so far (to ${shortDate(board.through)})`} /></Grid>
+                <Grid item xs={4}><Tile label="Full attendance" value={board.rows.filter((r) => r.full).length} sub="never missed a day" tone="success" /></Grid>
+                <Grid item xs={4}><Tile label="Longest streak" value={board.rows.length ? `${Math.max(...board.rows.map((r) => r.streak))} days` : '–'} sub={board.rows.length ? [...board.rows].sort((a, b) => b.streak - a.streak)[0].name.split(' ')[0] : undefined} tone="warning" /></Grid>
+              </Grid>
+              <Paper variant="outlined" sx={{ overflowX: 'auto' }}>
+                {board.rows.length === 0 ? (
+                  <Typography variant="body2" color="text.secondary" sx={{ p: 2 }}>No attendance recorded this month yet.</Typography>
+                ) : (
+                  <Table size="small">
+                    <TableHead><TableRow><TableCell>#</TableCell><TableCell>Member</TableCell><TableCell align="right">Days</TableCell><TableCell align="right">Missed</TableCell><TableCell align="right">Streak</TableCell><TableCell align="right">Best</TableCell><TableCell /></TableRow></TableHead>
+                    <TableBody>
+                      {board.rows.map((r, i) => {
+                        const streakRank = board.rows.filter((x) => x.streak > r.streak).length;
+                        return (
+                          <TableRow key={r.champId} hover sx={{ bgcolor: r.rank <= 3 ? 'rgba(255,196,0,0.08)' : undefined }}>
+                            <TableCell sx={{ fontWeight: 800, fontSize: r.rank <= 3 ? '1.1rem' : undefined }}>{['🥇', '🥈', '🥉'][r.rank - 1] || r.rank}</TableCell>
+                            <TableCell>
+                              <Typography variant="body2" fontWeight={700}>{r.name}</Typography>
+                              <Typography variant="caption" color="text.secondary">{[r.champId, categoryLabel(r.champType), r.sport].filter(Boolean).join(' · ')}</Typography>
+                            </TableCell>
+                            <TableCell align="right" sx={{ fontWeight: 700 }}>{r.days}<Typography component="span" variant="caption" color="text.secondary"> / {board.clubDays}</Typography></TableCell>
+                            <TableCell align="right">{r.missed || '–'}</TableCell>
+                            <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>{r.streak > 1 ? `🔥 ${r.streak}` : r.streak || '–'}</TableCell>
+                            <TableCell align="right">{r.best || '–'}</TableCell>
+                            <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                              <Stack direction="row" spacing={0.5}>
+                                {r.full && <Chip size="small" color="success" label={board.through === board.to ? 'Full month' : 'Full so far'} />}
+                                {r.streak > 1 && streakRank < 2 && <Chip size="small" color="warning" label="Streak star" />}
+                              </Stack>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                )}
+              </Paper>
+              <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
+                A club day is a day at least one member attended; Sundays are a bonus, never required. A streak runs over club days — closed days and Sundays don&apos;t break it. The home page shows the top three with first names only.
+              </Typography>
+            </>
+          ) : null}
         </Box>
       )}
     </Container>

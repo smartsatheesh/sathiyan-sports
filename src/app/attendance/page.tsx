@@ -30,12 +30,16 @@ import {
   Person,
   Login,
   SportsCricket,
-  Today
+  Today,
+  LocalFireDepartment,
+  EmojiEvents
 } from '@mui/icons-material';
+import type { Standing, SessionOut } from '../lib/attendance.server';
 
 interface ScanResult {
   success: boolean;
-  action: 'login' | 'logout' | 'universal_scan' | 'already_present' | 'duplicate_not_allowed';
+  // already_in / already_done: the server asks before a check-out or a second check-in
+  action: 'login' | 'logout' | 'universal_scan' | 'already_in' | 'already_done';
   message: string;
   requiresChampId?: boolean;
   data?: {
@@ -43,13 +47,23 @@ interface ScanResult {
     name: string;
     mobile?: string;
     loginTime?: string;
-    logoutTime?: string;
+    logoutTime?: string | null;
     duration?: number;
+    minutesIn?: number;
     sessionId: string;
-    canAttendMultiple?: boolean;
-    lastAttendanceDate?: string;
+    attendanceType?: 'first' | 'additional';
   };
+  standing?: Standing;
+  today?: { checkedIn: number; onGround: number };
 }
+
+interface MyAttendance {
+  champId: string | null;
+  today: { date: string; active: SessionOut | null; last: SessionOut | null; sessions: number } | null;
+  standing: Standing | null;
+}
+
+type ScanExtra = { confirmLogout?: boolean; checkInAgain?: boolean };
 
 interface UserProfile {
   champId?: string;
@@ -75,7 +89,7 @@ export default function AttendancePage() {
   const [selectedChampId, setSelectedChampId] = useState('');
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [showLoginDialog, setShowLoginDialog] = useState(false);
-  const [todayAttendance, setTodayAttendance] = useState<any>(null);
+  const [mine, setMine] = useState<MyAttendance | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -92,7 +106,8 @@ export default function AttendancePage() {
     try {
       const response = await fetch('/api/user/profile');
       if (response.ok) {
-        const profile = await response.json();
+        const data = await response.json();
+        const profile = data.user || data; // the route wraps the member in `user`
         setUserProfile(profile);
         if (profile.champId) {
           setChampIdInput(profile.champId);
@@ -106,22 +121,20 @@ export default function AttendancePage() {
     }
   };
 
+  // Today's session and the month standing of the signed-in member
   const checkTodayAttendance = async () => {
     try {
-      const today = new Date().toISOString().split('T')[0];
-      const response = await fetch(`/api/attendance?date=${today}`);
+      const response = await fetch('/api/attendance/me');
       if (response.ok) {
         const data = await response.json();
-        if (data.data && data.data.length > 0) {
-          setTodayAttendance(data.data[0]);
-        }
+        if (data.success) setMine({ champId: data.champId, today: data.today, standing: data.standing });
       }
     } catch (error) {
       console.error('Failed to check today attendance:', error);
     }
   };
 
-  const handleQuickAttendance = async () => {
+  const handleQuickAttendance = async (extra: ScanExtra = {}) => {
     if (!userProfile?.champId) {
       setError('ChampID not found in profile. Please update your profile.');
       return;
@@ -137,7 +150,8 @@ export default function AttendancePage() {
         body: JSON.stringify({
           champId: userProfile.champId,
           mobile: userProfile.mobile,
-          quickAttendance: true
+          quickAttendance: true,
+          ...extra
         }),
       });
 
@@ -283,12 +297,12 @@ export default function AttendancePage() {
     setMobileInput('');
   };
 
-  const processAttendance = async (champIdOrQrData: string, mobile?: string) => {
+  const processAttendance = async (champIdOrQrData: string, mobile?: string, extra: ScanExtra = {}) => {
     setLoading(true);
     setError('');
     
     try {
-      const requestBody: any = {};
+      const requestBody: any = { ...extra };
       
       // Check if this is QR data or ChampID
       if (champIdOrQrData === 'SATHIYAN_SPORTS_ATTENDANCE') {
@@ -388,6 +402,13 @@ export default function AttendancePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isScanning]);
 
+  // Answer the server's question for the member the last scan identified
+  const answer = (extra: ScanExtra) => {
+    if (!scanResult?.data?.champId) return;
+    if (status === 'authenticated' && userProfile?.champId === scanResult.data.champId) handleQuickAttendance(extra);
+    else processAttendance(scanResult.data.champId, mobileInput.trim() || undefined, extra);
+  };
+
   const resetScan = () => {
     setScanResult(null);
     setError('');
@@ -401,8 +422,18 @@ export default function AttendancePage() {
   };
 
   const formatTime = (dateString: string) => {
-    return new Date(dateString).toLocaleTimeString();
+    return new Date(dateString).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
   };
+
+  // "🔥 5 days in a row · #2 this month · 12 of 14 days"
+  const StandingChips = ({ standing }: { standing: Standing }) => (
+    <Box display="flex" gap={1} flexWrap="wrap" mt={1.5}>
+      {standing.streak > 1 && <Chip icon={<LocalFireDepartment />} label={`${standing.streak} days in a row`} sx={{ fontWeight: 700, bgcolor: '#ff6d00', color: '#fff', '& .MuiChip-icon': { color: '#fff' } }} />}
+      {standing.rank && <Chip icon={<EmojiEvents />} label={`#${standing.rank} this month`} sx={{ fontWeight: 700, bgcolor: standing.rank <= 3 ? '#ffc400' : '#fff', color: '#071a2e', '& .MuiChip-icon': { color: '#071a2e' } }} />}
+      <Chip label={`${standing.days} of ${standing.clubDays} day${standing.clubDays === 1 ? '' : 's'} this month`} sx={{ bgcolor: '#fff', color: '#071a2e', fontWeight: 600 }} />
+      {standing.full && standing.clubDays > 1 && <Chip label="Full attendance ✓" sx={{ bgcolor: '#1b5e20', color: '#fff', fontWeight: 700 }} />}
+    </Box>
+  );
 
   const formatDuration = (minutes: number) => {
     const hours = Math.floor(minutes / 60);
@@ -438,42 +469,43 @@ export default function AttendancePage() {
                   <Typography variant="body2" color="text.secondary">
                     ChampID: {userProfile.champId || 'Not Set'} | Mobile: {userProfile.mobile}
                   </Typography>
-                  {todayAttendance && (
+                  {mine?.today?.active && (
                     <Box mt={1}>
-                      <Chip 
-                        icon={<Today />}
-                        label={`Today's Attendance: ${formatTime(todayAttendance.loginTime)}`}
-                        color="success"
-                        size="small"
-                      />
+                      <Chip icon={<Today />} label={`Checked in at ${formatTime(mine.today.active.loginTime)} · on the ground`} color="success" size="small" />
                     </Box>
                   )}
+                  {!mine?.today?.active && mine?.today?.last && (
+                    <Box mt={1}>
+                      <Chip icon={<Today />} label={`Present today · ${formatTime(mine.today.last.loginTime)} – ${formatTime(mine.today.last.logoutTime!)}`} color="success" size="small" />
+                    </Box>
+                  )}
+                  {mine?.standing && (mine.standing.days > 0 || mine.standing.streak > 0) && <StandingChips standing={mine.standing} />}
                 </Grid>
                 <Grid item xs={12} md={4} textAlign="center">
                   {userProfile.champId && (
                     <>
-                      {!todayAttendance || userProfile.flexibleAttendance ? (
+                      {mine?.today?.active ? (
+                        <Button
+                          variant="outlined"
+                          size="large"
+                          onClick={() => handleQuickAttendance()}
+                          disabled={loading}
+                          startIcon={loading ? <CircularProgress size={20} /> : <ExitToApp />}
+                          sx={{ minWidth: 160, bgcolor: '#fff', '&:hover': { bgcolor: '#f3f6f9' } }}
+                        >
+                          {loading ? 'One moment…' : 'Check out'}
+                        </Button>
+                      ) : (
                         <Button
                           variant="contained"
                           size="large"
-                          onClick={handleQuickAttendance}
+                          onClick={() => handleQuickAttendance()}
                           disabled={loading}
                           startIcon={loading ? <CircularProgress size={20} /> : <SportsCricket />}
                           sx={{ minWidth: 160 }}
                         >
-                          {loading ? 'Marking...' : 'Mark Attendance'}
+                          {loading ? 'Marking...' : mine?.today?.last ? 'Check in again' : 'Mark Attendance'}
                         </Button>
-                      ) : (
-                        <Box>
-                          <Chip 
-                            label="Already Marked Today" 
-                            color="success" 
-                            sx={{ mb: 1 }}
-                          />
-                          <Typography variant="caption" display="block" color="text.secondary">
-                            {!userProfile.flexibleAttendance && 'Contact admin for flexible attendance'}
-                          </Typography>
-                        </Box>
                       )}
                     </>
                   )}
@@ -516,8 +548,36 @@ export default function AttendancePage() {
           </Alert>
         )}
 
-        {scanResult && (
-          <Card sx={{ mb: 3, bgcolor: scanResult.action === 'login' ? 'success.light' : 'info.light' }}>
+        {scanResult && (scanResult.action === 'already_in' || scanResult.action === 'already_done') && (
+          <Card sx={{ mb: 3, bgcolor: 'warning.light' }} data-testid="scan-question">
+            <CardContent>
+              <Box display="flex" alignItems="center" mb={1}>
+                {scanResult.action === 'already_in' ? <ExitToApp sx={{ color: 'warning.dark', mr: 1 }} /> : <CheckCircle sx={{ color: 'warning.dark', mr: 1 }} />}
+                <Typography variant="h6" color="warning.dark">
+                  {scanResult.action === 'already_in' ? "You're already checked in" : "You're already marked present today"}
+                </Typography>
+              </Box>
+              <Typography variant="body1" sx={{ mb: 2 }}>{scanResult.message}</Typography>
+              <Box display="flex" gap={1.5} flexWrap="wrap">
+                {scanResult.action === 'already_in' ? (
+                  <>
+                    <Button variant="contained" color="warning" onClick={() => answer({ confirmLogout: true })} disabled={loading} startIcon={loading ? <CircularProgress size={16} /> : <ExitToApp />}>Yes, check out</Button>
+                    <Button variant="outlined" onClick={resetScan} disabled={loading}>No, I&apos;m staying</Button>
+                  </>
+                ) : (
+                  <>
+                    <Button variant="contained" onClick={() => answer({ checkInAgain: true })} disabled={loading} startIcon={loading ? <CircularProgress size={16} /> : <SportsCricket />}>Check in again</Button>
+                    <Button variant="outlined" onClick={resetScan} disabled={loading}>No, I&apos;m done</Button>
+                  </>
+                )}
+              </Box>
+              {scanResult.standing && <StandingChips standing={scanResult.standing} />}
+            </CardContent>
+          </Card>
+        )}
+
+        {scanResult && (scanResult.action === 'login' || scanResult.action === 'logout') && (
+          <Card sx={{ mb: 3, bgcolor: scanResult.action === 'login' ? 'success.light' : 'info.light' }} data-testid="scan-result">
             <CardContent>
               <Box display="flex" alignItems="center" mb={2}>
                 {scanResult.action === 'login' ? (
@@ -544,11 +604,18 @@ export default function AttendancePage() {
                   <Typography variant="body2" color="text.secondary">
                     <AccessTime sx={{ fontSize: 16, mr: 0.5, verticalAlign: 'middle' }} />
                     {scanResult.action === 'login' 
-                      ? `Logged in at: ${formatTime(scanResult.data.loginTime!)}`
-                      : `Session: ${formatTime(scanResult.data.loginTime!)} - ${formatTime(scanResult.data.logoutTime!)} (${formatDuration(scanResult.data.duration!)})`
+                      ? `Checked in at ${formatTime(scanResult.data.loginTime!)}`
+                      : `${formatTime(scanResult.data.loginTime!)} – ${formatTime(scanResult.data.logoutTime!)} (${formatDuration(scanResult.data.duration || 0)})`
                     }
                   </Typography>
                 </Box>
+              )}
+
+              {scanResult.standing && <StandingChips standing={scanResult.standing} />}
+              {scanResult.today && (
+                <Typography variant="body2" color="text.secondary" mt={1.5}>
+                  {scanResult.today.checkedIn} champ{scanResult.today.checkedIn === 1 ? '' : 's'} checked in today{scanResult.today.onGround ? ` · ${scanResult.today.onGround} on the ground now` : ''}
+                </Typography>
               )}
               
               <Button 
@@ -832,11 +899,11 @@ export default function AttendancePage() {
             How it works:
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            1. Scan your QR code or enter your mobile number<br/>
-            2. If multiple accounts found, select your ChampID<br/>
-            3. First scan marks your check-in time<br/>
-            4. Second scan marks your check-out time<br/>
-            5. Automatic logout after 1 hour if you forget to check out
+            1. Scan the door QR or enter your mobile number<br/>
+            2. If there are several accounts on the number, pick your ChampID<br/>
+            3. Your first scan of the day marks you present — any time, any batch<br/>
+            4. Scanning again asks whether you want to check out, so a stray scan changes nothing<br/>
+            5. Open sessions close by themselves at the end of the day
           </Typography>
         </Box>
       </Paper>

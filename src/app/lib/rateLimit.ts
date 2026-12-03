@@ -32,7 +32,7 @@ export const RATE_LIMITS: RateLimitRule[] = [
   { pattern: /^\/api\/coach\/plans\/[^/]+\/chat$/, limit: 20, windowMs: 10 * MIN, methods: ["POST"] },
   { pattern: /^\/api\/(payments|fees\/pay)$/, limit: 10, windowMs: 10 * MIN, methods: ["POST"] },
   { pattern: /^\/api\/bookings(\/|$)/, limit: 30, windowMs: 10 * MIN, methods: ["POST", "PATCH"] },
-  { pattern: /^\/api\/attendance\/(check-mobile|scan)$/, limit: 30, windowMs: 10 * MIN },
+  { pattern: /^\/api\/attendance\/(check-mobile|scan)$/, limit: 150, windowMs: 10 * MIN }, // a whole batch on the venue Wi-Fi
 ];
 
 export function checkRateLimit(
