@@ -12,7 +12,9 @@
     "lint": "next lint",
     "migrate:cricket-slots:dry": "node -r dotenv/config src/scripts/migrate-cricket-booking-slots.js",
     "deploy:gcp": "gcloud run deploy sathiyan-sports --source . --region asia-southeast1 --project inductive-voice-477212-d8",
-    "migrate:cricket-slots:apply": "node -r dotenv/config src/scripts/migrate-cricket-booking-slots.js --apply"
+    "migrate:cricket-slots:apply": "node -r dotenv/config src/scripts/migrate-cricket-booking-slots.js --apply",
+    "shop:catalog:dry": "node src/scripts/seed-shop-catalog.js",
+    "shop:catalog:apply": "node src/scripts/seed-shop-catalog.js --apply"
   },
   "dependencies": {
     "@emotion/react": "^11.11.3",

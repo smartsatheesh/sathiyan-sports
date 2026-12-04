@@ -45,6 +45,14 @@ export function parseProduct(body: any, opts: { partial?: boolean } = {}): [any,
   if (has('category')) data.category = String(body.category || 'General').trim().slice(0, 40) || 'General';
   if (has('description')) data.description = String(body.description || '').trim().slice(0, 400);
   if (has('unit')) data.unit = String(body.unit || 'pcs').trim().slice(0, 20) || 'pcs';
+  if (has('brand')) data.brand = String(body.brand || '').trim().slice(0, 40);
+  if (has('sizes')) data.sizes = String(body.sizes || '').trim().slice(0, 60);
+  if (has('link')) {
+    const link = String(body.link || '').trim().slice(0, 500);
+    if (link && !/^https?:\/\/\S+$/i.test(link)) return [null, 'Product link must start with http:// or https://'];
+    data.link = link;
+  }
+  if (has('onRequest')) data.onRequest = Boolean(body.onRequest);
   for (const k of ['price', 'lowStockAt', 'stock']) {
     if (has(k)) {
       const n = Number(body[k]);

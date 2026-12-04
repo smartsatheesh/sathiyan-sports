@@ -14,16 +14,20 @@ export async function GET() {
   const isStaff = session?.user?.role === 'admin' || session?.user?.role === 'coach';
 
   const products = await (Inventory.find as any)(isStaff ? {} : { showInShop: true })
-    .sort({ category: 1, name: 1 })
+    .sort({ category: 1, brand: 1, name: 1 })
     .lean();
 
   const list = products.map((p: any) => ({
     _id: p._id,
     name: p.name,
     category: p.category,
+    brand: p.brand || '',
     description: p.description,
     price: p.price,
     unit: p.unit,
+    sizes: p.sizes || '',
+    link: p.link || '',
+    onRequest: Boolean(p.onRequest),
     imageUrl: p.hasImage ? `/api/inventory/${p._id}/image?v=${new Date(p.updatedAt).getTime()}` : null,
     // Customers only see whether it's available, not exact counts
     ...(isStaff

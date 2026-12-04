@@ -36,9 +36,13 @@ interface Product {
   _id: string;
   name: string;
   category: string;
+  brand?: string;
   description?: string;
   price: number;
   unit: string;
+  sizes?: string;
+  link?: string;
+  onRequest?: boolean;
   stock: number;
   lowStockAt: number;
   showInShop: boolean;
@@ -46,6 +50,8 @@ interface Product {
 }
 
 const rupees = (n: number) => `₹${n.toLocaleString("en-IN")}`;
+// An on-request catalogue item sitting at 0 stock isn't "running low" — it's never stocked until ordered
+const isLow = (p: Product) => p.stock <= p.lowStockAt && !(p.onRequest && p.stock <= 0);
 
 export default function AdminInventoryPage() {
   const theme = useTheme();
@@ -77,14 +83,17 @@ export default function AdminInventoryPage() {
   }, [load]);
 
   const categories = useMemo(() => ["All", ...Array.from(new Set(products.map((p) => p.category))).sort()], [products]);
-  const lowCount = products.filter((p) => p.stock <= p.lowStockAt).length;
+  const brands = useMemo(() => Array.from(new Set(products.map((p) => p.brand || "").filter(Boolean))).sort(), [products]);
+  const lowCount = products.filter(isLow).length;
+  const onRequestCount = products.filter((p) => p.onRequest).length;
   const stockValue = products.reduce((s, p) => s + Math.max(p.stock, 0) * p.price, 0);
 
+  const q = query.trim().toLowerCase();
   const visible = products.filter(
     (p) =>
       (category === "All" || p.category === category) &&
-      (!lowOnly || p.stock <= p.lowStockAt) &&
-      (!query.trim() || p.name.toLowerCase().includes(query.trim().toLowerCase()))
+      (!lowOnly || isLow(p)) &&
+      (!q || `${p.brand || ""} ${p.name}`.toLowerCase().includes(q))
   );
 
   // Optimistic +/- so counting stock on the floor is quick
@@ -110,6 +119,7 @@ export default function AdminInventoryPage() {
       </Stack>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
         {products.length} products · stock worth {rupees(stockValue)}
+        {onRequestCount > 0 && <> · {onRequestCount} on request</>}
         {lowCount > 0 && <> · <b style={{ color: theme.palette.error.main }}>{lowCount} running low</b></>}
       </Typography>
 
@@ -117,7 +127,7 @@ export default function AdminInventoryPage() {
         <TextField
           size="small"
           fullWidth
-          placeholder="Search products"
+          placeholder="Search products or brands"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           InputProps={{ startAdornment: <InputAdornment position="start"><Search /></InputAdornment> }}
@@ -148,7 +158,7 @@ export default function AdminInventoryPage() {
       ) : (
         <Grid container spacing={1.5}>
           {visible.map((p) => {
-            const low = p.stock <= p.lowStockAt;
+            const low = isLow(p);
             return (
               <Grid item xs={6} sm={4} md={3} key={p._id}>
                 <Card variant="outlined" sx={{ height: "100%", display: "flex", flexDirection: "column" }}>
@@ -163,8 +173,9 @@ export default function AdminInventoryPage() {
                     <CardContent sx={{ p: 1.25, pb: "4px !important" }}>
                       <Typography fontWeight={700} noWrap>{p.name}</Typography>
                       <Typography variant="body2" color="text.secondary" noWrap>
-                        {p.price > 0 ? rupees(p.price) : "Not for sale"} · {p.category}
+                        {p.price > 0 ? rupees(p.price) : "Not for sale"} · {p.brand ? `${p.brand} · ` : ""}{p.category}
                       </Typography>
+                      {p.onRequest && <Chip size="small" color="info" variant="outlined" label="On request" sx={{ mt: 0.5, mr: 0.5 }} />}
                       {!p.showInShop && <Chip size="small" label="Hidden from shop" sx={{ mt: 0.5 }} />}
                     </CardContent>
                   </CardActionArea>
@@ -199,6 +210,7 @@ export default function AdminInventoryPage() {
         <ProductDialog
           product={editing}
           categories={categories.filter((c) => c !== "All")}
+          brands={brands}
           fullScreen={fullScreen}
           onClose={() => setEditing(null)}
           onSaved={() => {
@@ -214,12 +226,14 @@ export default function AdminInventoryPage() {
 function ProductDialog({
   product,
   categories,
+  brands,
   fullScreen,
   onClose,
   onSaved,
 }: {
   product: Partial<Product>;
   categories: string[];
+  brands: string[];
   fullScreen: boolean;
   onClose: () => void;
   onSaved: () => void;
@@ -228,6 +242,10 @@ function ProductDialog({
   const fileRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState(product.name || "");
   const [cat, setCat] = useState(product.category || "");
+  const [brand, setBrand] = useState(product.brand || "");
+  const [sizes, setSizes] = useState(product.sizes || "");
+  const [link, setLink] = useState(product.link || "");
+  const [onRequest, setOnRequest] = useState(product.onRequest ?? false);
   const [description, setDescription] = useState(product.description || "");
   const [price, setPrice] = useState(product.price !== undefined ? String(product.price) : "");
   const [stock, setStock] = useState("0");
@@ -257,10 +275,14 @@ function ProductDialog({
       const body: any = {
         name,
         category: cat || "General",
+        brand,
         description,
         price: Number(price) || 0,
         lowStockAt: Number(lowStockAt) || 0,
         unit,
+        sizes,
+        link,
+        onRequest,
         showInShop,
       };
       if (isNew) body.stock = Number(stock) || 0;
@@ -354,6 +376,16 @@ function ProductDialog({
           <datalist id="product-categories">
             {categories.map((c) => <option key={c} value={c} />)}
           </datalist>
+          <TextField
+            label="Brand (optional)"
+            value={brand}
+            onChange={(e) => setBrand(e.target.value)}
+            placeholder="e.g. Yonex, Nivia"
+            inputProps={{ list: "product-brands", maxLength: 40 }}
+          />
+          <datalist id="product-brands">
+            {brands.map((b) => <option key={b} value={b} />)}
+          </datalist>
           <Stack direction="row" spacing={1.5}>
             <TextField
               label="Selling price"
@@ -382,6 +414,25 @@ function ProductDialog({
             <TextField label="Alert below" value={lowStockAt} onChange={(e) => setLowStockAt(e.target.value.replace(/\D/g, ""))} inputProps={{ inputMode: "numeric" }} sx={{ width: 130 }} />
           </Stack>
           <TextField label="Description (optional)" value={description} onChange={(e) => setDescription(e.target.value)} multiline minRows={2} inputProps={{ maxLength: 400 }} />
+          <TextField
+            label="Sizes (optional)"
+            value={sizes}
+            onChange={(e) => setSizes(e.target.value)}
+            placeholder="e.g. UK 3–11 or Size 3/4/5"
+            helperText="Shown on the card; the order message asks for the size"
+            inputProps={{ maxLength: 60 }}
+          />
+          <TextField
+            label="Product link (optional)"
+            value={link}
+            onChange={(e) => setLink(e.target.value)}
+            placeholder="https://…"
+            inputProps={{ maxLength: 500, inputMode: "url" }}
+          />
+          <FormControlLabel
+            control={<Switch checked={onRequest} onChange={(e) => setOnRequest(e.target.checked)} />}
+            label="Order on request — sell at 0 stock, we order once enough people ask"
+          />
           <FormControlLabel control={<Switch checked={showInShop} onChange={(e) => setShowInShop(e.target.checked)} />} label="Show in public shop" />
           {error && <Alert severity="error">{error}</Alert>}
         </Stack>
