@@ -9,6 +9,7 @@ import { authOptions } from "@/app/lib/authConfig";
 import { clubExists, getClubDoc, getClubSettings } from "@/app/lib/clubs.server";
 import { DEFAULT_CLUB, isClubAdmin, isDefaultClub } from "@/app/lib/clubs";
 import { calculateMembershipPrice, programFor } from "@/app/lib/pricing";
+import { dobError } from "@/app/lib/age";
 
 // Utility function to normalize time slot formats
 function normalizeTimeSlot(timeSlot: string): string {
@@ -67,6 +68,12 @@ export async function POST(req: Request) {
     }
     
     console.log('✅ All required fields validated');
+
+    // The date of birth decides the category (kids / adult / veteran / ladies), so every new member has one
+    const dobProblem = dobError(body.dateOfBirth, { required: true });
+    if (dobProblem) {
+      return NextResponse.json({ success: false, message: dobProblem }, { status: 400 });
+    }
 
     // Password validation
     if (body.password !== body.confirmPassword) {
@@ -130,6 +137,7 @@ export async function POST(req: Request) {
       mobile: body.mobile,
       password: hashedPassword,
       gender: body.gender,
+      dateOfBirth: String(body.dateOfBirth).trim(),
       champType: body.champType,
       subscribed: body.subscribed,
       ...(body.preferredSport && { preferredSport: body.preferredSport }),

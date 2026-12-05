@@ -31,6 +31,7 @@ export async function GET(request: NextRequest) {
         mobile: user.mobile,
         champId: user.champId || null,
         champType: user.champType,
+        dateOfBirth: user.dateOfBirth || null,
         role: user.role,
         provider: user.provider || 'credentials',
         emailVerified: user.emailVerified || false,

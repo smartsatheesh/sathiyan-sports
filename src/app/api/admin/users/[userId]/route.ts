@@ -9,6 +9,7 @@ import { calculateMembershipPrice } from "@/app/lib/pricing";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/app/lib/authConfig";
 import { ASSIGNABLE_ROLES, isOwner } from "@/app/lib/roles";
+import { dobError } from "@/app/lib/age";
 
 // GET - Fetch a specific user
 export async function GET(req: NextRequest, { params }: { params: { userId: string } }) {
@@ -66,6 +67,16 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
 
     // Remove sensitive fields that shouldn't be updated via this endpoint
     const { password, _id, __v, ...updateData } = body;
+
+    // Date of birth: a YYYY-MM-DD date, or empty to clear it (the age picks the category, lib/age.ts)
+    if ("dateOfBirth" in updateData) {
+      const dob = String(updateData.dateOfBirth || "").trim();
+      const dobProblem = dobError(dob);
+      if (dobProblem) {
+        return NextResponse.json({ message: dobProblem, success: false }, { status: 400 });
+      }
+      updateData.dateOfBirth = dob || null;
+    }
 
     // Only the owner hands out roles, and only Sathiyan's own roles (club admins are made at /admin/clubs)
     if ("role" in updateData) {
@@ -125,6 +136,12 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
     // Clean up paymentMethod - remove if empty string to avoid enum validation error
     if (updateData.paymentMethod === '') {
       delete updateData.paymentMethod;
+    }
+
+    // Enum fields the edit form sends as '' when the member never had them (old accounts):
+    // keep whatever is stored instead of failing validation on the empty string
+    for (const k of ['subscriptionType', 'preferredSport', 'gender', 'mode']) {
+      if (updateData[k] === '') delete updateData[k];
     }
 
     // Clean up transactionId - remove if empty string

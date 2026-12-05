@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { MEMBER_SPORTS } from "../lib/pricing";
+import { isValidDob } from "../lib/age";
 
 const userSchema = new mongoose.Schema({
   champId: {
@@ -63,6 +64,16 @@ const userSchema = new mongoose.Schema({
   gender: {
     type: String,
     enum: ["male", "female", "other"],
+  },
+  // Date of birth as a YYYY-MM-DD calendar date; the age picks the category (lib/age.ts).
+  // Required at registration since Dec 2026; older members get it from the admin user editor.
+  dateOfBirth: {
+    type: String,
+    trim: true,
+    validate: {
+      validator: (v: unknown) => !v || isValidDob(v),
+      message: "Date of birth must be a valid date (YYYY-MM-DD)",
+    },
   },
   champType: {
     type: String,

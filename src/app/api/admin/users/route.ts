@@ -33,7 +33,7 @@ export async function GET(req: NextRequest) {
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit)
-      .select("-__v"); // Exclude version field
+      .select("-__v -password"); // the admin screen never needs password hashes
 
     const total = await (User.countDocuments as any)(query);
 

@@ -3,6 +3,7 @@ import { useClubOptions } from "../../hooks/useClubs";
 import { useSiteSettings } from "../../hooks/useSiteSettings";
 import { calculateMembershipPrice, CLASS_SPORTS, MEMBER_SPORTS, programFor, programMonthlyFee, programLabel, feeCategoryLabel } from "../../lib/pricing";
 import { ASSIGNABLE_ROLES, isStaff, ROLE_LABELS } from "../../lib/roles";
+import { ageSummary, categoryMismatch, champTypeForDob, todayIST } from "../../lib/age";
 import React, { useState, useEffect, useCallback, memo } from "react";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
@@ -170,6 +171,7 @@ interface User {
   phone: string;
   mobile: string;
   gender?: string;
+  dateOfBirth?: string; // YYYY-MM-DD
   champType?: string;
   role?: string;
   subscribed?: string;
@@ -306,6 +308,7 @@ export default function AdminDashboard() {
     email: '',
     mobile: '',
     gender: '',
+    dateOfBirth: '',
     role: 'customer',
     champType: '',
     subscribed: '',
@@ -627,6 +630,7 @@ export default function AdminDashboard() {
       email: user.email || '',
       mobile: user.phone || user.mobile || '',
       gender: user.gender || '',
+      dateOfBirth: user.dateOfBirth || '',
       role: user.role || 'customer',
       champType: user.champType || 'adult', // Default to adult for existing users
       subscribed: user.subscribed || 'no', // Default to no for existing users
@@ -756,6 +760,7 @@ export default function AdminDashboard() {
           mobile: editUserFormData.mobile,
           phone: editUserFormData.mobile,
           gender: editUserFormData.gender,
+          dateOfBirth: editUserFormData.dateOfBirth || '',
           role: editUserFormData.role,
           champType: editUserFormData.champType,
           subscribed: editUserFormData.subscribed,
@@ -1764,6 +1769,7 @@ export default function AdminDashboard() {
                     <SortableHeader column="name">Name</SortableHeader>
                     <SortableHeader column="mobile">Mobile</SortableHeader>
                     <SortableHeader column="champType">Type</SortableHeader>
+                    <TableCell>Age</TableCell>
                     <TableCell>Role</TableCell>
                     <SortableHeader column="subscribed">Subscribed</SortableHeader>
                     <SortableHeader column="subscriptionType">Sub Type</SortableHeader>
@@ -1796,6 +1802,18 @@ export default function AdminDashboard() {
                         color={user.champType === 'kids' ? 'primary' : user.champType === 'adult' ? 'secondary' : user.champType === 'veteran' ? 'warning' : user.champType === 'ladies' ? 'success' : 'default'}
                         variant="outlined"
                       />
+                    </TableCell>
+                    <TableCell>
+                      {(() => {
+                        const age = ageSummary(user.dateOfBirth, user.gender);
+                        if (!age) return <span style={{ color: '#9e9e9e' }} title="Date of birth not recorded">–</span>;
+                        const off = categoryMismatch(user.champType, user.dateOfBirth, user.gender);
+                        return (
+                          <span title={off ? `By age: ${age.label} (set as ${user.champType})` : age.label} style={off ? { color: '#ed6c02', fontWeight: 700 } : undefined}>
+                            {age.age}{off ? ' !' : ''}
+                          </span>
+                        );
+                      })()}
                     </TableCell>
                     <TableCell>
                       <Chip
@@ -2308,6 +2326,40 @@ export default function AdminDashboard() {
                     <MenuItem value="other">Other</MenuItem>
                   </Select>
                 </FormControl>
+              </Grid>
+              {/* Date of birth: the age picks the champion type (lib/age.ts); the admin may still override below */}
+              <Grid item xs={12} sm={6}>
+                {(() => {
+                  const age = ageSummary(editUserFormData.dateOfBirth, editUserFormData.gender);
+                  const off = categoryMismatch(editUserFormData.champType, editUserFormData.dateOfBirth, editUserFormData.gender);
+                  return (
+                    <TextField
+                      fullWidth
+                      label="Date of birth"
+                      type="date"
+                      value={editUserFormData.dateOfBirth}
+                      onChange={(e) => {
+                        const dateOfBirth = e.target.value;
+                        const suggested = champTypeForDob(dateOfBirth, editUserFormData.gender);
+                        setEditUserFormData(prev => ({ ...prev, dateOfBirth, ...(suggested && { champType: suggested }) }));
+                      }}
+                      InputLabelProps={{ shrink: true }}
+                      inputProps={{ max: todayIST(), 'aria-label': 'Date of birth' }}
+                      InputProps={age ? {
+                        endAdornment: (
+                          <InputAdornment position="end">
+                            <Chip size="small" label={age.label} data-testid="edit-dob-category"
+                              color={age.champType === 'kids' ? 'primary' : age.champType === 'ladies' ? 'success' : age.champType === 'veteran' ? 'warning' : 'secondary'} />
+                          </InputAdornment>
+                        ),
+                      } : undefined}
+                      helperText={age
+                        ? (off ? `By age this member is ${age.label.split(' · ')[1]} but is set as ${editUserFormData.champType || 'nothing'}` : `Category by age: ${age.label.split(' · ')[1]}`)
+                        : 'Not recorded yet — the age picks the category'}
+                      FormHelperTextProps={off ? { sx: { color: 'warning.main', fontWeight: 600 } } : undefined}
+                    />
+                  );
+                })()}
               </Grid>
               {/* Role: coach = tournaments, attendance and booking status (no revenue); admin = everything */}
               {!selectedUser?.club && (

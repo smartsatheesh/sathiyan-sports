@@ -22,6 +22,7 @@ import {
   FormLabel,
   IconButton,
   InputAdornment,
+  Chip,
   Link as MuiLink,
 } from "@mui/material";
 import { 
@@ -39,6 +40,7 @@ import { rememberClub, rememberedClub, useClub, useClubOptions } from "../hooks/
 import { useTenant } from "../components/TenantProvider";
 import { DEFAULT_CLUB, isDefaultClub } from "../lib/clubs";
 import { calculateMembershipPrice, CLASS_SPORTS, membershipPlanFor, programFor, programMonthlyFee, programLabel, feeCategoryLabel, SUBSCRIPTION_MONTHS, type SubscriptionType } from "../lib/pricing";
+import { ageSummary, champTypeForDob, dobError, todayIST } from "../lib/age";
 
 const TIME_SLOTS = [
   "12:00 AM - 01:00 AM",
@@ -96,6 +98,7 @@ export default function RegisterPage() {
     password: "",
     confirmPassword: "",
     gender: "",
+    dateOfBirth: "", // YYYY-MM-DD; the age picks the champion type (lib/age.ts)
     preferredSport: "",
     preferredTimeSlot: "",
     selectedCourt: "",
@@ -309,6 +312,11 @@ export default function RegisterPage() {
     if (!formData.gender) {
       errors.gender = 'Please select your gender';
     }
+
+    const dobProblem = dobError(formData.dateOfBirth, { required: true });
+    if (dobProblem) {
+      errors.dateOfBirth = dobProblem;
+    }
     
     if (isHomeClub && !formData.preferredSport) {
       errors.preferredSport = 'Please select your preferred sport';
@@ -403,6 +411,7 @@ export default function RegisterPage() {
         password: "",
         confirmPassword: "",
         gender: "",
+        dateOfBirth: "",
         champType: "",
         subscribed: "no",
         preferredSport: "",
@@ -607,7 +616,9 @@ export default function RegisterPage() {
               row
               value={formData.gender}
               onChange={(e) => {
-                setFormData({ ...formData, gender: e.target.value });
+                const gender = e.target.value;
+                const suggested = champTypeForDob(formData.dateOfBirth, gender);
+                setFormData({ ...formData, gender, ...(suggested && { champType: suggested }) });
                 if (fieldErrors.gender) {
                   const newErrors = { ...fieldErrors };
                   delete newErrors.gender;
@@ -626,6 +637,44 @@ export default function RegisterPage() {
             )}
             
           </FormControl>
+
+          {/* Date of birth: the age picks the champion type (under 18 kids, 40+ veteran, women 18+ ladies) */}
+          {(() => {
+            const age = ageSummary(formData.dateOfBirth, formData.gender);
+            return (
+              <TextField
+                margin="normal"
+                required
+                fullWidth
+                label="Date of birth"
+                name="dateOfBirth"
+                type="date"
+                value={formData.dateOfBirth}
+                onChange={(e) => {
+                  const dateOfBirth = e.target.value;
+                  const suggested = champTypeForDob(dateOfBirth, formData.gender);
+                  setFormData({ ...formData, dateOfBirth, ...(suggested && { champType: suggested }) });
+                  if (fieldErrors.dateOfBirth || (suggested && fieldErrors.champType)) {
+                    const newErrors = { ...fieldErrors };
+                    delete newErrors.dateOfBirth;
+                    if (suggested) delete newErrors.champType;
+                    setFieldErrors(newErrors);
+                  }
+                }}
+                InputLabelProps={{ shrink: true }}
+                inputProps={{ max: todayIST(), "data-field": "dateOfBirth", "aria-label": "Date of birth" }}
+                InputProps={age ? {
+                  endAdornment: (
+                    <InputAdornment position="end">
+                      <Chip size="small" color={age.champType === "kids" ? "primary" : age.champType === "ladies" ? "success" : age.champType === "veteran" ? "warning" : "secondary"} label={age.label} data-testid="dob-category" />
+                    </InputAdornment>
+                  ),
+                } : undefined}
+                error={!!fieldErrors.dateOfBirth}
+                helperText={fieldErrors.dateOfBirth || (age ? `Category by age: ${age.label.split(" · ")[1]}` : "Picks the category: under 18 is kids coaching, 40 and above veteran")}
+              />
+            );
+          })()}
 
           {/* Champion Type Selection */}
           <FormControl fullWidth margin="normal" required error={!!fieldErrors.champType}>
