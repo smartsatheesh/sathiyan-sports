@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { istDate, istToday } from '../lib/attendance';
+import { istDate, istToday, sessionEndsAt, SESSION_LIVE_MS } from '../lib/attendance';
 
 export interface IAttendance extends mongoose.Document {
   champId: string;
@@ -11,7 +11,7 @@ export interface IAttendance extends mongoose.Document {
   status: 'active' | 'completed';
   createdAt: Date;
   updatedAt: Date;
-  markLogout(isAuto?: boolean): Promise<IAttendance>;
+  markLogout(isAuto?: boolean, at?: Date): Promise<IAttendance>;
 }
 
 export interface IAttendanceModel extends mongoose.Model<IAttendance> {
@@ -91,8 +91,8 @@ AttendanceSchema.pre('save', function(next) {
 });
 
 // Instance method to mark logout
-AttendanceSchema.methods.markLogout = function(isAuto: boolean = false) {
-  this.logoutTime = new Date();
+AttendanceSchema.methods.markLogout = function(isAuto: boolean = false, at?: Date) {
+  this.logoutTime = at || new Date();
   this.isAutoLogout = isAuto;
   this.duration = Math.round((this.logoutTime.getTime() - this.loginTime.getTime()) / (1000 * 60));
   this.status = 'completed';
@@ -144,9 +144,10 @@ AttendanceSchema.statics.getUserHistory = function(champId: string, limit: numbe
   .limit(limit);
 };
 
-// Sessions still open this long after check-in are closed by the midnight cron or the
-// staff "Auto logout" button (a coaching session or a match runs up to about three hours).
-export const AUTO_LOGOUT_MS = 3 * 60 * 60 * 1000;
+// A check-in is live for two hours (lib/attendance.ts). Sessions still open after that are
+// closed by the midnight cron or the staff "Auto logout" button, ending at check-in + 2 h
+// rather than whenever the cron runs, so durations stay honest.
+export const AUTO_LOGOUT_MS = SESSION_LIVE_MS;
 
 // Static method for auto-logout expired sessions
 AttendanceSchema.statics.autoLogoutExpiredSessions = async function() {
@@ -159,7 +160,7 @@ AttendanceSchema.statics.autoLogoutExpiredSessions = async function() {
   
   const results = [];
   for (const session of expiredSessions) {
-    await session.markLogout(true);
+    await session.markLogout(true, sessionEndsAt(session.loginTime));
     results.push(session);
   }
   

@@ -22,7 +22,8 @@ export async function GET(request: NextRequest) {
       session?.user?.role === 'admin' ? listPublicClubs() : Promise.resolve([]),
     ]);
     if (!clubInfo) return NextResponse.json({ success: false, error: 'Club not found' }, { status: 404 });
-    return NextResponse.json({ success: true, ...board, club: clubInfo, clubs });
+    // `me` prefills "Received by" with the signed-in staff member
+    return NextResponse.json({ success: true, ...board, club: clubInfo, clubs, me: session?.user?.name || '' });
   } catch (error) {
     console.error('Failed to load fee board:', error);
     return NextResponse.json({ success: false, error: 'Failed to load fees' }, { status: 500 });
@@ -39,7 +40,7 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const { userId, months, amount, method, utr, startDate, endDate, paidOn } = body;
+    const { userId, months, amount, method, utr, startDate, endDate, paidOn, receivedBy } = body;
     if (!mongoose.isValidObjectId(userId) || ![1, 3, 6, 12].includes(Number(months)) || !['cash', 'upi'].includes(method)) {
       return NextResponse.json({ success: false, error: 'Invalid payment details' }, { status: 400 });
     }
@@ -53,6 +54,7 @@ export async function POST(request: NextRequest) {
       startDate: startDate || undefined,
       endDate: endDate || undefined,
       paidOn: paidOn || undefined,
+      receivedBy: typeof receivedBy === 'string' ? receivedBy : undefined,
       adminName: session.user.name || 'admin',
       club,
     });

@@ -25,6 +25,7 @@ export interface ISubscription extends Document {
   preferredTimeSlot?: string;
   selectedCourt?: string; // Optional, only for badminton players
   notes?: string;
+  receivedBy?: string; // who took the money at the desk
   // Renewal tracking fields
   subscriptionPeriodId: string; // Groups all renewals for same user/subscription
   isRenewal: boolean; // true if this is a renewal, false if original
@@ -157,6 +158,12 @@ const subscriptionSchema = new Schema<ISubscription>({
   },
   notes: {
     type: String
+  },
+  // Who took the money at the desk: a name from Settings → Money → people, or the staff member's own
+  receivedBy: {
+    type: String,
+    trim: true,
+    maxlength: 60
   },
   // Renewal tracking fields
   subscriptionPeriodId: {

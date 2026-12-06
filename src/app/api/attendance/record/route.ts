@@ -5,6 +5,7 @@ import { connectToMongoose } from '@/app/server/mongodb';
 import User from '@/app/models/User';
 import AttendanceRecord from '@/app/models/AttendanceRecord';
 import Attendance from '@/app/models/Attendance';
+import { isLiveSession, sessionEndsAt } from '@/app/lib/attendance';
 import { invalidateAttendanceCache } from '@/app/lib/attendance.server';
 import { clubFilter, DEFAULT_CLUB } from '@/app/lib/clubs';
 import { CLASS_SPORTS } from '@/app/lib/pricing';
@@ -81,9 +82,11 @@ export async function GET(req: NextRequest) {
     for (const s of sessions) {
       const id = String(s.champId).toUpperCase();
       const prev = checkIns.get(id);
-      const out = s.logoutTime ? new Date(s.logoutTime).toISOString() : null;
-      if (!prev) checkIns.set(id, { loginTime: new Date(s.loginTime).toISOString(), logoutTime: out, status: s.status === 'active' ? 'active' : 'completed', sessions: 1 });
-      else checkIns.set(id, { ...prev, logoutTime: s.status === 'active' ? null : out, status: s.status === 'active' ? 'active' : prev.status === 'active' ? 'active' : 'completed', sessions: prev.sessions + 1 });
+      // a check-in is "on the ground" for two hours; older open sessions ended at check-in + 2 h
+      const live = isLiveSession(s);
+      const out = s.logoutTime ? new Date(s.logoutTime).toISOString() : live ? null : sessionEndsAt(s.loginTime).toISOString();
+      if (!prev) checkIns.set(id, { loginTime: new Date(s.loginTime).toISOString(), logoutTime: out, status: live ? 'active' : 'completed', sessions: 1 });
+      else checkIns.set(id, { ...prev, logoutTime: live ? null : out, status: live || prev.status === 'active' ? 'active' : 'completed', sessions: prev.sessions + 1 });
     }
 
     const row = (student: any, member: boolean) => {

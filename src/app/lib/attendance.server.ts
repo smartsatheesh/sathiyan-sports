@@ -7,7 +7,7 @@ import Attendance from "@/app/models/Attendance";
 import AttendanceRecord from "@/app/models/AttendanceRecord";
 import User from "@/app/models/User";
 import { clubFilter, DEFAULT_CLUB } from "./clubs";
-import { BoardRow, MonthBoard, addDays, istToday, minutesBetween, monthBoard, monthOf, publicName } from "./attendance";
+import { BoardRow, MonthBoard, addDays, isLiveSession, istToday, minutesBetween, monthBoard, monthOf, publicName, sessionEndsAt } from "./attendance";
 
 /** How far back streaks look. */
 const HISTORY_DAYS = 400;
@@ -138,6 +138,10 @@ export const sessionOut = (s: any, info: Map<string, MemberInfo>): SessionOut =>
   const champId = String(s.champId || "").toUpperCase();
   const u = info.get(champId);
   const login = new Date(s.loginTime);
+  // A check-in is live for two hours: an open session older than that is shown as ended at
+  // check-in + 2 h (the auto logout closes it with the same time later)
+  const stale = s.status !== "completed" && !isLiveSession(s);
+  const logout: Date | null = s.logoutTime ? new Date(s.logoutTime) : stale ? sessionEndsAt(login) : null;
   return {
     id: String(s._id),
     champId,
@@ -145,10 +149,10 @@ export const sessionOut = (s: any, info: Map<string, MemberInfo>): SessionOut =>
     sport: u?.sport || "",
     champType: u?.champType || "",
     loginTime: login.toISOString(),
-    logoutTime: s.logoutTime ? new Date(s.logoutTime).toISOString() : null,
-    minutes: s.logoutTime ? Number(s.duration) || minutesBetween(login, s.logoutTime) : minutesBetween(login, new Date()),
-    status: s.status === "completed" ? "completed" : "active",
-    isAutoLogout: Boolean(s.isAutoLogout),
+    logoutTime: logout ? logout.toISOString() : null,
+    minutes: logout ? (s.logoutTime && Number(s.duration)) || minutesBetween(login, logout) : minutesBetween(login, new Date()),
+    status: logout ? "completed" : "active",
+    isAutoLogout: Boolean(s.isAutoLogout) || stale,
   };
 };
 
@@ -183,8 +187,10 @@ export async function dayStats(date: string): Promise<DayStats> {
   const registerIds: string[] = register.map((r: any) => String(r.champId).toUpperCase());
   const registerOnlyIds: string[] = Array.from(new Set(registerIds.filter((c) => !champIds.has(c))));
   const info = await membersByChamp([...champIds, ...registerOnlyIds]);
-  const completed = sessions.filter((s: any) => s.status === "completed" && Number(s.duration) > 0);
-  const totalMinutes = completed.reduce((t: number, s: any) => t + Number(s.duration), 0);
+  // Stale open sessions count as two-hour sessions (sessionOut ends them at check-in + 2 h)
+  const outs = sessions.map((s: any) => sessionOut(s, info));
+  const completed = outs.filter((o) => o.status === "completed" && o.minutes > 0);
+  const totalMinutes = completed.reduce((t: number, o) => t + o.minutes, 0);
   const hours = new Map<number, number>();
   for (const s of sessions) {
     const h = new Date(new Date(s.loginTime).getTime() + 330 * 60 * 1000).getUTCHours();
@@ -196,13 +202,13 @@ export async function dayStats(date: string): Promise<DayStats> {
     date,
     summary: {
       checkedIn: champIds.size + registerOnlyIds.length,
-      onGround: sessions.filter((s: any) => s.status === "active").length,
+      onGround: sessions.filter((s: any) => isLiveSession(s)).length,
       sessions: sessions.length,
       avgMinutes: completed.length ? Math.round(totalMinutes / completed.length) : 0,
       totalMinutes,
       registerOnly: registerOnlyIds.length,
     },
-    sessions: sessions.map((s: any) => sessionOut(s, info)),
+    sessions: outs,
     registerOnly: registerOnlyIds.map((c) => ({ champId: c, name: info.get(c)?.name || c })),
     hourly: Array.from(hours.entries()).map(([hour, count]) => ({ hour, count })).sort((a, b) => a.hour - b.hour),
     week: Array.from({ length: 7 }, (_, i) => addDays(date, i - 6)).map((d) => ({ date: d, people: perDay.get(d) || 0 })),
@@ -286,8 +292,9 @@ export async function todayFor(champId: string): Promise<{ date: string; active:
   const id = String(champId).toUpperCase();
   const sessions = await (Attendance.find as any)({ champId: id, date: today }).sort({ loginTime: -1 }).lean();
   const info = await membersByChamp([id]);
-  const active = sessions.find((s: any) => s.status === "active");
-  const last = sessions.find((s: any) => s.status === "completed");
+  // only a check-in within the last two hours counts as "on the ground"
+  const active = sessions.find((s: any) => isLiveSession(s));
+  const last = sessions.find((s: any) => s !== active);
   return { date: today, active: active ? sessionOut(active, info) : null, last: last ? sessionOut(last, info) : null, sessions: sessions.length };
 }
 

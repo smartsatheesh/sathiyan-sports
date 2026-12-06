@@ -178,3 +178,17 @@ export function monthBoard(members: BoardMember[], clubDays: Set<string>, month:
   });
   return { month, label: monthLabel(month), from, to, through, clubDays: required.length, rows };
 }
+
+// ---------- how long a check-in stays live ----------
+
+/**
+ * A door-QR check-in counts as "on the ground" for two hours. After that the session is over:
+ * it is shown as ended at check-in + 2 h, the auto logout closes it with that time, and a fresh
+ * scan starts a new session (after asking) instead of offering a check-out.
+ */
+export const SESSION_LIVE_MS = 2 * 60 * 60 * 1000;
+
+export const sessionEndsAt = (loginTime: Date | string): Date => new Date(new Date(loginTime).getTime() + SESSION_LIVE_MS);
+
+export const isLiveSession = (s: { status?: string; loginTime: Date | string }, now: number = Date.now()): boolean =>
+  s.status === "active" && now - new Date(s.loginTime).getTime() < SESSION_LIVE_MS;

@@ -40,7 +40,7 @@ export async function GET(_req: NextRequest, { params }: { params: { userId: str
 // { action: 'reminded' } logs that a WhatsApp reminder was opened
 // { action: 'markLeft' } stops tracking fees for a member who has left
 // { action: 'deletePeriod', subscriptionId } removes a period entered by mistake
-// { action: 'editPeriod', subscriptionId, startDate, endDate, amount, method, paidOn } corrects one
+// { action: 'editPeriod', subscriptionId, startDate, endDate, amount, method, paidOn, receivedBy } corrects one
 export async function POST(request: NextRequest, { params }: { params: { userId: string } }) {
   if (!mongoose.isValidObjectId(params.userId)) {
     return NextResponse.json({ success: false, error: 'Invalid member' }, { status: 400 });
@@ -65,6 +65,7 @@ export async function POST(request: NextRequest, { params }: { params: { userId:
         amount: Number(body.amount),
         method: body.method,
         paidOn: body.paidOn || undefined,
+        receivedBy: typeof body.receivedBy === 'string' ? body.receivedBy : undefined,
         adminName: session?.user?.name || 'admin',
       });
       return NextResponse.json({ success: true, subscription });

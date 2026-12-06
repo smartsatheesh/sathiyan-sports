@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { connectToMongoose } from '@/app/server/mongodb';
 import Attendance from '@/app/models/Attendance';
 import User from '@/app/models/User';
-import { firstName, istTime, istToday, minutesBetween } from '@/app/lib/attendance';
+import { firstName, isLiveSession, istTime, istToday, minutesBetween, sessionEndsAt } from '@/app/lib/attendance';
 import { dayStats, invalidateAttendanceCache, memberStanding, sessionOut } from '@/app/lib/attendance.server';
 
 export const dynamic = 'force-dynamic';
@@ -58,8 +58,17 @@ export async function POST(request: Request) {
     const info = new Map([[upperChampId, { champId: upperChampId, name: user.name, sport: user.preferredSport || '', champType: user.champType || '', subscribed: user.subscribed === 'yes', userId: String(user._id) }]]);
     const person = { champId: upperChampId, name: user.name, mobile: user.mobile };
 
+    // A check-in is live for two hours. An older open session (a morning scan with no
+    // check-out) is closed at check-in + 2 h, and this scan counts as one after a completed
+    // session: it asks before a second check-in instead of offering a check-out.
+    let activeSession = await Attendance.findActiveSession(upperChampId, today);
+    if (activeSession && !isLiveSession(activeSession)) {
+      await activeSession.markLogout(true, sessionEndsAt(activeSession.loginTime));
+      invalidateAttendanceCache();
+      activeSession = null;
+    }
+
     // An open session: ask before checking out
-    const activeSession = await Attendance.findActiveSession(upperChampId, today);
     if (activeSession) {
       const minutesIn = minutesBetween(activeSession.loginTime, new Date());
       if (!confirmLogout) {

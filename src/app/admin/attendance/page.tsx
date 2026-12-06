@@ -220,7 +220,7 @@ export default function AdminAttendancePage() {
     try {
       const res = await fetch('/api/attendance/auto-logout', { method: 'POST' });
       const data = await res.json();
-      setMessage(data.success ? `Closed ${data.data?.autoLoggedOut || 0} session(s) open for more than 3 hours` : 'Auto logout failed');
+      setMessage(data.success ? `Closed ${data.data?.autoLoggedOut || 0} session(s) open for more than 2 hours` : 'Auto logout failed');
       setMessageType(data.success ? 'info' : 'error');
       fetchStats();
     } catch {
@@ -395,7 +395,7 @@ export default function AdminAttendancePage() {
             <>
               <Grid container spacing={1} sx={{ mb: 1.5 }}>
                 <Grid item xs={6} sm={3}><Tile label={isToday ? 'Checked in today' : 'Checked in'} value={stats.summary.checkedIn} sub={stats.summary.registerOnly ? `${stats.summary.registerOnly} by register only` : 'people, each once'} tone="success" /></Grid>
-                <Grid item xs={6} sm={3}><Tile label="On the ground now" value={isToday ? stats.summary.onGround : '–'} sub={isToday ? 'open sessions' : 'only for today'} tone="info" /></Grid>
+                <Grid item xs={6} sm={3}><Tile label="On the ground now" value={isToday ? stats.summary.onGround : '–'} sub={isToday ? 'checked in within 2 hours' : 'only for today'} tone="info" /></Grid>
                 <Grid item xs={6} sm={3}><Tile label="Sessions" value={stats.summary.sessions} sub="QR scans" /></Grid>
                 <Grid item xs={6} sm={3}><Tile label="Avg time" value={fmtMinutes(stats.summary.avgMinutes)} sub={`${fmtMinutes(stats.summary.totalMinutes)} in total`} /></Grid>
               </Grid>

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Alert,
+  Autocomplete,
   Avatar,
   Box,
   Button,
@@ -55,6 +56,9 @@ interface Member {
   state: FeeState;
   monthlyFee: number;
   planFees: Record<number, number>;
+  lastAmount: number | null;
+  lastPaidOn: string | null;
+  lastReceivedBy: string | null;
   feeReminderAt: string | null;
   payLink: string;
 }
@@ -67,6 +71,7 @@ interface Period {
   paymentStatus: string;
   paymentMethod?: string;
   lastPaymentDate?: string;
+  receivedBy?: string;
 }
 
 type TabKey = "due" | "soon" | "paid" | "lapsed" | "all";
@@ -85,6 +90,33 @@ const todayYmd = () => toYmd(new Date());
 const fmtYmd = (ymd: string) => (ymd ? new Date(`${ymd}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "—");
 
 const rupees = (n: number) => `₹${n.toLocaleString("en-IN")}`;
+
+/** "Satheesh ₹4,000 · Sasi ₹1,500 · 2 to verify" under the collected-this-month tile */
+function collectedByText(by: { name: string; total: number }[], awaiting: number): string {
+  const parts = by.slice(0, 3).map((c) => `${c.name} ${rupees(c.total)}`);
+  if (awaiting) parts.push(`${awaiting} to verify`);
+  return parts.join(" · ") || "nothing yet";
+}
+
+// Who took the money: a name from Settings → Money → people, or any staff name typed in
+function ReceivedByField({ value, people, onChange }: { value: string; people: string[]; onChange: (v: string) => void }) {
+  return (
+    <Autocomplete
+      freeSolo
+      options={people}
+      inputValue={value}
+      onInputChange={(_, v) => onChange(v)}
+      renderInput={(params) => (
+        <TextField
+          {...params}
+          label="Received by"
+          helperText="Who took the money"
+          inputProps={{ ...params.inputProps, maxLength: 60, "aria-label": "Received by" }}
+        />
+      )}
+    />
+  );
+}
 
 function statusOf(m: Member): { label: string; color: "error" | "warning" | "success" | "info" | "default" } {
   switch (m.state) {
@@ -236,6 +268,12 @@ export default function AdminFeesPage() {
 
   const [members, setMembers] = useState<Member[]>([]);
   const [collected, setCollected] = useState(0);
+  const [collectedBy, setCollectedBy] = useState<{ name: string; total: number }[]>([]);
+  const [people, setPeople] = useState<string[]>([]);
+  const [receivers, setReceivers] = useState<string[]>([]);
+  const [me, setMe] = useState("");
+  const [sportFilter, setSportFilter] = useState("all");
+  const [receiverFilter, setReceiverFilter] = useState("all");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
@@ -264,6 +302,10 @@ export default function AdminFeesPage() {
       if (!data.success) throw new Error(data.error);
       setMembers(data.members);
       setCollected(data.collectedThisMonth);
+      setCollectedBy(data.collectedBy || []);
+      setPeople(data.people || []);
+      setReceivers(data.receivers || []);
+      setMe(data.me || "");
       setClubName(data.club?.isDefault ? "Sathiyan Sports" : data.club?.name || "");
       setClubs(data.clubs || []);
     } catch (e: any) {
@@ -281,9 +323,16 @@ export default function AdminFeesPage() {
     group === "all" ||
     (group === "kids" ? m.categoryLabel === "Kids" : group === "ladies" ? m.categoryLabel === "Ladies" : m.categoryLabel !== "Kids" && m.categoryLabel !== "Ladies");
   const isDue = (m: Member) => m.state === "overdue" || m.state === "never_paid";
+  const sportOf = (m: Member) => m.program || m.sport || "—";
+  const receiverOf = (m: Member) => m.lastReceivedBy || "—";
+  // the chips (kids / ladies / adults) plus the sport and received-by selects
+  const inFilters = (m: Member) =>
+    inGroup(m) && (sportFilter === "all" || sportOf(m) === sportFilter) && (receiverFilter === "all" || receiverOf(m) === receiverFilter);
+  const sportOptions = useMemo(() => Array.from(new Set(members.map(sportOf))).sort(), [members]);
+  const receiverOptions = useMemo(() => Array.from(new Set([...receivers, ...members.map(receiverOf)])).sort(), [members, receivers]);
 
   const counts = useMemo(() => {
-    const g = members.filter(inGroup);
+    const g = members.filter(inFilters);
     return {
       due: g.filter(isDue),
       soon: g.filter((m) => m.state === "due_soon"),
@@ -291,12 +340,12 @@ export default function AdminFeesPage() {
       awaiting: g.filter((m) => m.state === "awaiting_verification"),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [members, group]);
+  }, [members, group, sportFilter, receiverFilter]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     return members
-      .filter(inGroup)
+      .filter(inFilters)
       .filter((m) => {
         if (tab === "due") return isDue(m) || m.state === "awaiting_verification";
         if (tab === "soon") return m.state === "due_soon";
@@ -307,7 +356,7 @@ export default function AdminFeesPage() {
       .filter((m) => !q || m.name.toLowerCase().includes(q) || m.champId.toLowerCase().includes(q) || m.mobile.includes(q))
       .sort((a, b) => (a.daysLeft ?? -9999) - (b.daysLeft ?? -9999));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [members, tab, group, query]);
+  }, [members, tab, group, query, sportFilter, receiverFilter]);
 
   const openReminder = async (m: Member) => {
     window.open(`https://wa.me/${waNumber(m.mobile)}?text=${encodeURIComponent(reminderText(m, clubName))}`, "_blank", "noopener,noreferrer");
@@ -388,7 +437,7 @@ export default function AdminFeesPage() {
         {[
           { label: "Overdue", value: counts.due.length, sub: rupees(dueTotal), color: "error.main", onClick: () => setTab("due") },
           { label: "Due this week", value: counts.soon.length, sub: "send reminders", color: "warning.main", onClick: () => setTab("soon") },
-          { label: "Collected this month", value: rupees(collected), sub: `${counts.awaiting.length} to verify`, color: "success.main", onClick: undefined },
+          { label: "Collected this month", value: rupees(collected), sub: collectedByText(collectedBy, counts.awaiting.length), color: "success.main", onClick: undefined },
         ].map((t) => (
           <Grid item xs={4} key={t.label}>
             <Paper
@@ -398,7 +447,7 @@ export default function AdminFeesPage() {
             >
               <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.2, display: "block" }}>{t.label}</Typography>
               <Typography sx={{ fontWeight: 800, fontSize: { xs: "1.15rem", sm: "1.6rem" }, color: t.color }}>{t.value}</Typography>
-              <Typography variant="caption" color="text.secondary">{t.sub}</Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ display: "block", overflowWrap: "anywhere" }}>{t.sub}</Typography>
             </Paper>
           </Grid>
         ))}
@@ -431,6 +480,21 @@ export default function AdminFeesPage() {
           <ToggleButton value="ladies">Ladies</ToggleButton>
           <ToggleButton value="adult">Adults</ToggleButton>
         </ToggleButtonGroup>
+      </Stack>
+
+      <Stack direction="row" spacing={1.5} sx={{ mb: 1.5 }}>
+        <TextField select size="small" fullWidth label="Sport" value={sportFilter} onChange={(e) => setSportFilter(e.target.value)} SelectProps={{ native: false }} inputProps={{ "aria-label": "Sport" }}>
+          <MenuItem value="all">All sports</MenuItem>
+          {sportOptions.map((s) => (
+            <MenuItem key={s} value={s}>{s === "—" ? "No sport" : s}</MenuItem>
+          ))}
+        </TextField>
+        <TextField select size="small" fullWidth label="Received by" value={receiverFilter} onChange={(e) => setReceiverFilter(e.target.value)} inputProps={{ "aria-label": "Received by" }}>
+          <MenuItem value="all">Anyone</MenuItem>
+          {receiverOptions.map((r) => (
+            <MenuItem key={r} value={r}>{r === "—" ? "Not recorded" : r}</MenuItem>
+          ))}
+        </TextField>
       </Stack>
 
       <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" allowScrollButtonsMobile sx={{ mb: 2 }}>
@@ -472,6 +536,11 @@ export default function AdminFeesPage() {
                       <Typography variant="caption" color="text.secondary" noWrap component="div">
                         {m.champId} · {m.program || m.sport || "—"} · {m.categoryLabel}
                       </Typography>
+                      {m.lastPaidOn && (
+                        <Typography variant="caption" color="text.secondary" noWrap component="div">
+                          {rupees(m.lastAmount || 0)} on {fmtDate(m.lastPaidOn)}{m.lastReceivedBy ? ` · received by ${m.lastReceivedBy}` : ""}
+                        </Typography>
+                      )}
                     </Box>
                     <Box sx={{ textAlign: "right" }}>
                       <Typography fontWeight={800} sx={{ whiteSpace: "nowrap" }}>
@@ -528,8 +597,11 @@ export default function AdminFeesPage() {
                                 <Typography variant="body2">
                                   {fmtDate(p.startDate)} → {fmtDate(p.endDate)}
                                 </Typography>
-                                {p.lastPaymentDate && (
-                                  <Typography variant="caption" color="text.secondary">paid {fmtDate(p.lastPaymentDate)}</Typography>
+                                {(p.lastPaymentDate || p.receivedBy) && (
+                                  <Typography variant="caption" color="text.secondary">
+                                    {p.lastPaymentDate ? `paid ${fmtDate(p.lastPaymentDate)}` : ""}
+                                    {p.receivedBy ? `${p.lastPaymentDate ? " · " : ""}received by ${p.receivedBy}` : ""}
+                                  </Typography>
                                 )}
                               </Box>
                               <Typography variant="body2" fontWeight={600}>{rupees(p.amount || 0)}</Typography>
@@ -564,6 +636,8 @@ export default function AdminFeesPage() {
         <RecordPaymentDialog
           member={recordFor}
           club={club}
+          people={people}
+          me={me}
           fullScreen={fullScreen}
           onClose={() => setRecordFor(null)}
           onSaved={(msg) => {
@@ -582,6 +656,7 @@ export default function AdminFeesPage() {
         <EditPeriodDialog
           member={editing.member}
           period={editing.period}
+          people={people}
           fullScreen={fullScreen}
           onClose={() => setEditing(null)}
           onSaved={(msg) => {
@@ -618,12 +693,16 @@ export default function AdminFeesPage() {
 function RecordPaymentDialog({
   member,
   club,
+  people,
+  me,
   fullScreen,
   onClose,
   onSaved,
 }: {
   member: Member;
   club: string;
+  people: string[];
+  me: string;
   fullScreen: boolean;
   onClose: () => void;
   onSaved: (message: string) => void;
@@ -637,6 +716,7 @@ function RecordPaymentDialog({
   const [endDate, setEndDate] = useState(periodEndYmd(member.nextStart, 1));
   const [endTouched, setEndTouched] = useState(false);
   const [paidOn, setPaidOn] = useState(todayYmd());
+  const [receivedBy, setReceivedBy] = useState(me || people[0] || "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -654,7 +734,7 @@ function RecordPaymentDialog({
     setEndDate(v);
   };
 
-  const valid = Number(amount) >= 0 && !!startDate && !!endDate && daysBetweenYmd(startDate, endDate) >= 0;
+  const valid = Number(amount) >= 0 && !!startDate && !!endDate && daysBetweenYmd(startDate, endDate) >= 0 && receivedBy.trim().length > 0;
 
   const save = async () => {
     setSaving(true);
@@ -672,6 +752,7 @@ function RecordPaymentDialog({
           startDate,
           endDate,
           paidOn,
+          receivedBy: receivedBy.trim(),
           club,
         }),
       });
@@ -746,6 +827,8 @@ function RecordPaymentDialog({
             />
           )}
 
+          <ReceivedByField value={receivedBy} people={people} onChange={setReceivedBy} />
+
           <PeriodDateFields
             startDate={startDate}
             endDate={endDate}
@@ -772,12 +855,14 @@ function RecordPaymentDialog({
 function EditPeriodDialog({
   member,
   period,
+  people,
   fullScreen,
   onClose,
   onSaved,
 }: {
   member: Member;
   period: Period;
+  people: string[];
   fullScreen: boolean;
   onClose: () => void;
   onSaved: (message: string) => void;
@@ -787,6 +872,7 @@ function EditPeriodDialog({
   const [paidOn, setPaidOn] = useState(ymdOf(period.lastPaymentDate) || todayYmd());
   const [amount, setAmount] = useState(String(period.amount ?? 0));
   const [method, setMethod] = useState<"cash" | "upi">(period.paymentMethod === "Cash" ? "cash" : "upi");
+  const [receivedBy, setReceivedBy] = useState(period.receivedBy || "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -799,7 +885,7 @@ function EditPeriodDialog({
       const res = await fetch(`/api/admin/fees/${member.userId}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "editPeriod", subscriptionId: period._id, startDate, endDate, paidOn, amount: Number(amount), method }),
+        body: JSON.stringify({ action: "editPeriod", subscriptionId: period._id, startDate, endDate, paidOn, amount: Number(amount), method, receivedBy: receivedBy.trim() || undefined }),
       });
       const data = await res.json();
       if (!data.success) throw new Error(data.error);
@@ -844,6 +930,8 @@ function EditPeriodDialog({
               <ToggleButton value="upi">UPI</ToggleButton>
             </ToggleButtonGroup>
           </Box>
+
+          <ReceivedByField value={receivedBy} people={people} onChange={setReceivedBy} />
 
           {error && <Alert severity="error">{error}</Alert>}
         </Stack>

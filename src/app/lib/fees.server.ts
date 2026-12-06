@@ -67,6 +67,8 @@ export interface FeeMember {
   planFees: Record<number, number>; // months -> price
   lastAmount: number | null;
   lastPaidOn: string | null;
+  /** Who took the latest payment (null for periods recorded before the field existed) */
+  lastReceivedBy: string | null;
   feeReminderAt: string | null;
   payLink: string;
 }
@@ -126,6 +128,9 @@ function parseDay(value: unknown, label: string): Date {
   return getISTDayStart(value);
 }
 
+/** A "received by" name from the admin: trimmed, at most 60 characters, "" when missing. */
+const cleanName = (v: unknown) => String(v ?? "").trim().slice(0, 60);
+
 function checkRange(start: Date, end: Date) {
   const days = daysBetweenYmd(toISTDateString(start), toISTDateString(end));
   if (days < 0) throw new PaymentError("The period must end on or after the day it starts");
@@ -134,8 +139,19 @@ function checkRange(start: Date, end: Date) {
 
 // ----- the fee board -----
 
+export interface FeeBoard {
+  members: FeeMember[];
+  collectedThisMonth: number;
+  /** This month's collections per receiver, biggest first ("Not recorded" for older periods) */
+  collectedBy: { name: string; total: number }[];
+  /** Names offered in the "Received by" field (Settings → Money → people) */
+  people: string[];
+  /** Every receiver seen in the club's paid periods, for the filter */
+  receivers: string[];
+}
+
 /** Fee board for one club (each club has its own members, prices and collections). */
-export async function getFeeBoard(club: string = DEFAULT_CLUB): Promise<{ members: FeeMember[]; collectedThisMonth: number }> {
+export async function getFeeBoard(club: string = DEFAULT_CLUB): Promise<FeeBoard> {
   await connectToMongoose();
   const settings = await getClubSettings(club);
   const today = getISTTodayStart();
@@ -155,6 +171,7 @@ export async function getFeeBoard(club: string = DEFAULT_CLUB): Promise<{ member
         paidTill: { $first: "$endDate" },
         lastAmount: { $first: "$amount" },
         lastPaidOn: { $first: "$lastPaymentDate" },
+        lastReceivedBy: { $first: "$receivedBy" },
       },
     },
   ]);
@@ -206,24 +223,37 @@ export async function getFeeBoard(club: string = DEFAULT_CLUB): Promise<{ member
       planFees: { 1: feeFor(settings, u, 1), 3: feeFor(settings, u, 3), 6: feeFor(settings, u, 6), 12: feeFor(settings, u, 12) },
       lastAmount: paid?.lastAmount ?? null,
       lastPaidOn: paid?.lastPaidOn ? new Date(paid.lastPaidOn).toISOString() : null,
+      lastReceivedBy: paid?.lastReceivedBy || null,
       feeReminderAt: u.feeReminderAt ? new Date(u.feeReminderAt).toISOString() : null,
       payLink: payLinkFor(id, club),
     };
   });
 
   const monthStart = getISTDayStart(`${toISTDateString(today).slice(0, 7)}-01`);
-  const [collected] = await (Subscription.aggregate as any)([
-    { $match: { paymentStatus: "Paid", lastPaymentDate: { $gte: monthStart }, userId: { $in: userIds } } },
-    { $group: { _id: null, total: { $sum: "$amount" } } },
+  const monthMatch = { paymentStatus: "Paid", lastPaymentDate: { $gte: monthStart }, userId: { $in: userIds } };
+  const [collected, byReceiver, receivers] = await Promise.all([
+    (Subscription.aggregate as any)([{ $match: monthMatch }, { $group: { _id: null, total: { $sum: "$amount" } } }]),
+    (Subscription.aggregate as any)([
+      { $match: monthMatch },
+      { $group: { _id: { $ifNull: ["$receivedBy", "Not recorded"] }, total: { $sum: "$amount" } } },
+      { $sort: { total: -1, _id: 1 } },
+    ]),
+    (Subscription.distinct as any)("receivedBy", { paymentStatus: "Paid", userId: { $in: userIds }, receivedBy: { $type: "string", $ne: "" } }),
   ]);
 
-  return { members, collectedThisMonth: collected?.total || 0 };
+  return {
+    members,
+    collectedThisMonth: collected[0]?.total || 0,
+    collectedBy: byReceiver.map((r: any) => ({ name: String(r._id), total: Number(r.total) || 0 })),
+    people: settings.expenses.people,
+    receivers: (receivers as string[]).map(String).sort(),
+  };
 }
 
 export async function getMemberHistory(userId: string) {
   await connectToMongoose();
   return (Subscription.find as any)({ userId })
-    .select("subscriptionType amount startDate endDate paymentStatus status paymentMethod transactionId lastPaymentDate notes")
+    .select("subscriptionType amount startDate endDate paymentStatus status paymentMethod transactionId lastPaymentDate notes receivedBy")
     .sort({ startDate: -1 })
     .limit(24)
     .lean();
@@ -276,6 +306,8 @@ export async function recordFeePayment(opts: {
   /** "YYYY-MM-DD" IST the money was actually received; defaults to today */
   paidOn?: string;
   adminName: string;
+  /** Who took the money (a Settings → Money name or any staff name); defaults to the admin recording it */
+  receivedBy?: string;
   /** Club the admin is acting for; members of other clubs are refused. */
   club: string;
 }) {
@@ -301,6 +333,7 @@ export async function recordFeePayment(opts: {
     opts.endDate ? parseDay(opts.endDate, "Period end") : undefined
   );
   const paidOn = opts.paidOn ? parseDay(opts.paidOn, "Payment date") : new Date();
+  const receivedBy = cleanName(opts.receivedBy) || opts.adminName;
   const sub = await (Subscription.create as any)({
     ...period,
     paymentStatus: "Paid",
@@ -308,7 +341,8 @@ export async function recordFeePayment(opts: {
     paymentMethod: opts.method === "upi" ? "UPI" : "Cash",
     transactionId: utr,
     lastPaymentDate: paidOn,
-    notes: `Recorded by ${opts.adminName}`,
+    receivedBy,
+    notes: receivedBy === opts.adminName ? `Recorded by ${opts.adminName}` : `Received by ${receivedBy}, recorded by ${opts.adminName}`,
     updatedBy: user._id,
   });
 
@@ -326,6 +360,7 @@ export async function recordFeePayment(opts: {
     status: "confirmed",
     decidedBy: opts.adminName,
     decidedAt: paidOn,
+    note: `Received by ${receivedBy}`,
   });
 
   await (Subscription.updateMany as any)(
@@ -379,6 +414,8 @@ export async function editFeePeriod(opts: {
   method: "cash" | "upi";
   paidOn?: string;
   adminName: string;
+  /** Who took the money; left as it is when missing */
+  receivedBy?: string;
 }) {
   await connectToMongoose();
   const sub = await (Subscription.findOne as any)({ _id: opts.subscriptionId, userId: opts.userId });
@@ -402,6 +439,8 @@ export async function editFeePeriod(opts: {
     updatedAt: new Date(),
   };
   if (opts.paidOn) $set.lastPaymentDate = parseDay(opts.paidOn, "Payment date");
+  const receivedBy = cleanName(opts.receivedBy);
+  if (receivedBy) $set.receivedBy = receivedBy;
   if (!sub.subscriptionPeriodId) $set.subscriptionPeriodId = `legacy-${sub._id}`;
   await (Subscription.updateOne as any)({ _id: sub._id }, { $set });
   Object.assign(sub, $set);
@@ -410,7 +449,7 @@ export async function editFeePeriod(opts: {
 
   await (Payment.updateMany as any)(
     { kind: "subscription", refId: sub._id, status: "confirmed" },
-    { amount: opts.amount, method: opts.method }
+    { amount: opts.amount, method: opts.method, ...(receivedBy && { note: `Received by ${receivedBy}` }) }
   );
   await syncUserFeeStatus(opts.userId);
   return sub;
