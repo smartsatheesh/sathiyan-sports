@@ -89,8 +89,10 @@ export const SLOT_HOURS = 0.5;
  * v5: separate adult/veteran price per programme (₹1,200 for sport coaching).
  * v6: Karate and Silambam join the ₹600 fitness programme.
  * v7: Academic tuition joins it too.
+ * v8: adults & veterans in badminton and football pay ₹1,500 (Dec 2026); members from before keep
+ *     ₹1,200 as their negotiated fee (User.monthlyFee, pinned with `npm run fees:pin:apply`).
  */
-export const PRICING_VERSION = 7;
+export const PRICING_VERSION = 8;
 
 const FITNESS_NAME = "Yoga / Taekwondo / Fitness / Karate / Silambam / Academic Tuition";
 // Earlier default names of that programme, renamed on load unless the owner customised it
@@ -140,6 +142,51 @@ const TN_FIXED_HOLIDAYS: Holiday[] = [
   { date: "2027-12-25", name: "Christmas" },
 ];
 
+// ----- money-in sources -----
+// The Money page tallies money in by source: what the app counts by itself (fees by programme,
+// court bookings by sport, tournament entries) beside the money-in entries typed under the same
+// category name, so the owner can check cash in hand line by line.
+
+/** Money-in category for a court booking of this sport. */
+export const BOOKING_INCOME_SOURCES: Record<string, string> = {
+  "Shuttle Badminton": "Badminton court booking",
+  Football: "Football turf booking",
+  Cricket: "Cricket turf booking",
+  "Cricket Nets": "Cricket nets booking",
+  "Body Zorb": "Body Zorb booking",
+  "Functions and Events": "Functions & events",
+};
+export const bookingIncomeSource = (sport: string) => BOOKING_INCOME_SOURCES[sport] || `${sport} booking`;
+
+const PROGRAM_INCOME_SOURCES: Record<string, string> = {
+  badminton: "Badminton membership",
+  football: "Football membership",
+  cricket: "Cricket membership",
+  fitness: "Fitness & classes",
+};
+export const KIDS_INCOME_SOURCE = "Kids coaching";
+export const TOURNAMENT_INCOME_SOURCE = "Tournament income";
+
+/** Money-in category for a member's fee: kids are coached, everyone else holds a membership in their programme. */
+export function memberIncomeSource(program: CoachingProgram, champType?: string, gender?: string): string {
+  if (feeCategory(champType, gender) === "kids") return KIDS_INCOME_SOURCE;
+  return PROGRAM_INCOME_SOURCES[program.key] || programLabel(program, champType);
+}
+
+export const DEFAULT_INCOME_CATEGORIES = [
+  "Badminton membership",
+  "Football membership",
+  "Cricket membership",
+  KIDS_INCOME_SOURCE,
+  "Fitness & classes",
+  ...Object.values(BOOKING_INCOME_SOURCES),
+  TOURNAMENT_INCOME_SOURCE,
+  "Sponsorship",
+  "Reserve money",
+  "Land sale",
+  "Other income",
+];
+
 export const DEFAULT_SETTINGS: SiteSettings = {
   pricingVersion: PRICING_VERSION,
   courts: [
@@ -155,8 +202,8 @@ export const DEFAULT_SETTINGS: SiteSettings = {
   holidays: TN_FIXED_HOLIDAYS,
   membership: {
     programs: [
-      { key: "badminton", name: "Badminton coaching", monthly: 2000, adultMonthly: 1200, ladiesMonthly: 800, sport: "Shuttle Badminton" },
-      { key: "football", name: "Football coaching", monthly: 2000, adultMonthly: 1200, ladiesMonthly: 800, sport: "Football" },
+      { key: "badminton", name: "Badminton coaching", monthly: 2000, adultMonthly: 1500, ladiesMonthly: 800, sport: "Shuttle Badminton" },
+      { key: "football", name: "Football coaching", monthly: 2000, adultMonthly: 1500, ladiesMonthly: 800, sport: "Football" },
       { key: "cricket", name: "Cricket coaching", monthly: 2000, adultMonthly: 1500, ladiesMonthly: 800, sport: "Cricket" },
       { key: "fitness", name: FITNESS_NAME, monthly: 600, adultMonthly: 600 },
     ],
@@ -175,7 +222,7 @@ export const DEFAULT_SETTINGS: SiteSettings = {
       "Tournament",
       "Ad hoc",
     ],
-    incomeCategories: ["Reserve money", "Land sale", "Tournament income", "Sponsorship", "Other income"],
+    incomeCategories: DEFAULT_INCOME_CATEGORIES,
     openingBalance: 0,
     openingMonth: "",
   },
@@ -218,6 +265,8 @@ export function withDefaults(stored: Partial<SiteSettings> | null | undefined): 
               : { ...saved, adultMonthly: dflt?.adultMonthly ?? saved.monthly };
             // the ladies price (₹800 for the sport programmes) arrived later; known programmes get the default
             if (p.ladiesMonthly === undefined && dflt?.ladiesMonthly !== undefined) p = { ...p, ladiesMonthly: dflt.ladiesMonthly };
+            // v8: the adult/veteran rate for badminton and football rose from ₹1,200 to ₹1,500 (a customised price stays)
+            if (version < 8 && (p.key === "badminton" || p.key === "football") && p.adultMonthly === 1200) p = { ...p, adultMonthly: 1500 };
             // older defaults didn't list Karate, Silambam or academic tuition (keep any custom name)
             return version < 7 && p.key === "fitness" && OLD_FITNESS_NAMES.includes(p.name) ? { ...p, name: FITNESS_NAME } : p;
           }),
@@ -226,7 +275,12 @@ export function withDefaults(stored: Partial<SiteSettings> | null | undefined): 
     expenses: {
       people: s.expenses?.people?.length ? s.expenses.people : DEFAULT_SETTINGS.expenses.people,
       categories: s.expenses?.categories?.length ? s.expenses.categories : DEFAULT_SETTINGS.expenses.categories,
-      incomeCategories: s.expenses?.incomeCategories?.length ? s.expenses.incomeCategories : DEFAULT_SETTINGS.expenses.incomeCategories,
+      // v8 added the per-programme / per-sport sources; lists saved before then get the missing ones appended
+      incomeCategories: !s.expenses?.incomeCategories?.length
+        ? DEFAULT_SETTINGS.expenses.incomeCategories
+        : version < 8
+          ? [...s.expenses.incomeCategories, ...DEFAULT_INCOME_CATEGORIES.filter((c) => !s.expenses!.incomeCategories.includes(c))]
+          : s.expenses.incomeCategories,
       openingBalance: Number.isFinite(Number(s.expenses?.openingBalance)) ? Number(s.expenses!.openingBalance) : 0,
       openingMonth: /^\d{4}-(0[1-9]|1[0-2])$/.test(s.expenses?.openingMonth || "") ? s.expenses!.openingMonth : "",
     },

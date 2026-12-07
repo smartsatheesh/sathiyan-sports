@@ -3,12 +3,16 @@ import Subscription from "@/app/models/Subscription";
 import Booking from "@/app/models/Booking";
 import Player from "@/app/models/Player";
 import { getSiteSettings } from "@/app/lib/settings.server";
+import { SiteSettings, bookingIncomeSource, memberIncomeSource, programFor, TOURNAMENT_INCOME_SOURCE } from "@/app/lib/pricing";
 
 // The money ledger behind /admin/expenses ("Money"): every rupee in and out, month by month,
 // plus the running reserve cash. Money in = member fees (by payment date), court bookings (by
 // play date), tournament entry fees (paid registrations, by registration date) and manual
 // income entries (reserve money, land sale, sponsorship…). Money out = expense entries.
 // Reserve cash = opening balance (Settings) + every month's net since the opening month.
+// The month report also lists money in by *source* (fees by programme, bookings by sport,
+// tournament entries) beside the manual entries under the same category names, so the owner can
+// tally what the app recorded against the cash that came in.
 
 const IST_OFFSET_MS = 330 * 60 * 1000;
 const IST_TZ = "+05:30";
@@ -110,6 +114,48 @@ function sumBy(rows: any[], key: string): { name: string; total: number }[] {
     .sort((a, b) => b.total - a.total);
 }
 
+export interface IncomeSource {
+  name: string; // a money-in category name (lib/pricing.ts DEFAULT_INCOME_CATEGORIES)
+  app: number; // counted by the app: fees, bookings, tournament entries
+  entered: number; // money-in entries typed into the ledger
+  total: number;
+}
+
+/** Money in by source for [start, end): what the app counted beside what was entered by hand. */
+async function incomeSources(start: Date, end: Date, settings: SiteSettings, incomeEntries: any[]): Promise<IncomeSource[]> {
+  const [fees, bookings, tournaments] = await Promise.all([
+    (Subscription.aggregate as any)([
+      { $match: { paymentStatus: "Paid", lastPaymentDate: { $gte: start, $lt: end } } },
+      { $lookup: { from: "users", localField: "userId", foreignField: "_id", as: "member" } },
+      { $unwind: { path: "$member", preserveNullAndEmptyArrays: true } },
+      { $project: { amount: 1, preferredSport: 1, "member.champType": 1, "member.gender": 1, "member.coachingProgram": 1, "member.preferredSport": 1 } },
+    ]),
+    (Booking.aggregate as any)([
+      { $match: { ...PAID_BOOKING, date: { $gte: start, $lt: end } } },
+      { $group: { _id: "$sport", total: { $sum: "$totalAmount" } } },
+    ]),
+    (Player.aggregate as any)([
+      { $match: { paymentStatus: "completed", registrationFee: { $gt: 0 }, registeredAt: { $gte: start, $lt: end } } },
+      { $group: { _id: null, total: { $sum: "$registrationFee" } } },
+    ]),
+  ]);
+  const rows = new Map<string, IncomeSource>();
+  const add = (name: string, key: "app" | "entered", amount: number) => {
+    const r = rows.get(name) || { name, app: 0, entered: 0, total: 0 };
+    r[key] += amount || 0;
+    r.total = r.app + r.entered;
+    rows.set(name, r);
+  };
+  for (const f of fees) {
+    const m = f.member || { preferredSport: f.preferredSport };
+    add(memberIncomeSource(programFor(settings, m), m.champType, m.gender), "app", f.amount);
+  }
+  for (const b of bookings) add(bookingIncomeSource(b._id), "app", b.total);
+  for (const t of tournaments) add(TOURNAMENT_INCOME_SOURCE, "app", t.total);
+  for (const e of incomeEntries) add(e.category || "Other income", "entered", e.amount);
+  return [...rows.values()].sort((a, b) => b.total - a.total);
+}
+
 export async function getMonthReport(month: string) {
   const { start, end } = istMonthRange(month);
   const settings = await getSiteSettings();
@@ -133,6 +179,7 @@ export async function getMonthReport(month: string) {
     tournaments: t.tournaments,
     other: t.otherIncome,
     byCategory: sumBy(incomeEntries, "category"),
+    sources: await incomeSources(start, end, settings, incomeEntries),
     total: incomeOf(t),
   };
   const net = netOf(t);

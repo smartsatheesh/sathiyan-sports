@@ -4,13 +4,15 @@
  */
 
 const mongoose = require('mongoose');
+// Run with: node -r dotenv/config src/scripts/<name>.js (reads MONGODB_URI from .env)
+if (!process.env.MONGODB_URI) { console.error('MONGODB_URI is not set'); process.exit(1); }
 
 async function migrateExistingUsers() {
   try {
     console.log('🚀 Starting migration: Adding champType to existing users...\n');
     
     // Connect to MongoDB
-    await mongoose.connect('mongodb+srv://smartsatheesh16:hxyX5nHuJa1Tzgck@ac-zhkkd6w.ld4gdje.mongodb.net/SathiyanSports?retryWrites=true&w=majority&appName=SathiyanSports');
+    await mongoose.connect(process.env.MONGODB_URI);
     console.log('✅ Connected to MongoDB');
     
     const db = mongoose.connection.db;

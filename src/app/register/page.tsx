@@ -189,7 +189,11 @@ export default function RegisterPage() {
 
       const data = await response.json();
       setCourtAvailability(data);
-      
+      // A court that is full this month can't be picked
+      if (data?.availableCourts?.find((c: any) => c.court === formData.selectedCourt)?.full) {
+        setFormData((prev) => ({ ...prev, selectedCourt: "" }));
+      }
+
       if (data.success) {
         setAvailabilityMessage(data.message);
       } else {
@@ -863,7 +867,7 @@ export default function RegisterPage() {
               {availabilityMessage && (
                 <Box sx={{ mb: 2 }}>
                   <Alert
-                    severity={courtAvailability?.availableCourts?.some((c: any) => c.available) ? "success" : "info"}
+                    severity={courtAvailability?.availableCourts?.some((c: any) => c.available) ? "success" : "warning"}
                     sx={{ mb: 1 }}
                   >
                     {availabilityMessage}
@@ -871,7 +875,9 @@ export default function RegisterPage() {
 
                   {courtAvailability?.availableCourts?.length > 0 && (
                     <Box sx={{ mt: 1 }}>
-                      <Typography variant="caption" fontWeight="bold">Members training at this time:</Typography>
+                      <Typography variant="caption" fontWeight="bold">
+                        Members paid up for {courtAvailability.month || "this month"} at this time (up to {courtAvailability.capacity || 9} per court):
+                      </Typography>
                       {courtAvailability.availableCourts.map((court: any) => (
                         <Box key={court.court} sx={{ display: 'flex', justifyContent: 'space-between', mt: 0.5 }}>
                           <Typography variant="caption">
@@ -879,10 +885,11 @@ export default function RegisterPage() {
                           </Typography>
                           <Typography
                             variant="caption"
-                            color={court.available ? "success.main" : "warning.main"}
+                            color={court.full ? "error.main" : "success.main"}
+                            data-testid={`court-${court.court}`}
                           >
-                            {court.currentBookings} member{court.currentBookings === 1 ? "" : "s"}
-                            {court.available ? " · room for more" : " · busy"}
+                            {court.currentBookings} of {court.maxCapacity}
+                            {court.full ? " · full" : ` · ${court.availableSlots} place${court.availableSlots === 1 ? "" : "s"} left`}
                           </Typography>
                         </Box>
                       ))}
@@ -909,15 +916,21 @@ export default function RegisterPage() {
                     {courtAvailability.suggestedCourts.map((court: string) => {
                       const info = courtAvailability.availableCourts?.find((c: any) => c.court === court);
                       return (
-                        <MenuItem key={court} value={court}>
-                          Court {court}{info ? ` · ${info.currentBookings} member${info.currentBookings === 1 ? "" : "s"}${info.available ? "" : " (busy)"}` : ""}
+                        <MenuItem key={court} value={court} disabled={Boolean(info?.full)}>
+                          Court {court}{info ? ` · ${info.currentBookings} of ${info.maxCapacity}${info.full ? " (full)" : ""}` : ""}
                         </MenuItem>
                       );
                     })}
                   </Select>
-                  {fieldErrors.selectedCourt && (
+                  {fieldErrors.selectedCourt ? (
                     <Typography variant="caption" color="error" sx={{ mt: 0.5 }}>
                       {fieldErrors.selectedCourt}
+                    </Typography>
+                  ) : (
+                    <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5 }}>
+                      {courtAvailability.availableCourts?.length && courtAvailability.availableCourts.every((c: any) => c.full)
+                        ? "All courts are full at this time this month — pick another time slot or WhatsApp us."
+                        : `Counts members paid up for ${courtAvailability.month || "this month"} · a court takes ${courtAvailability.capacity || 9}`}
                     </Typography>
                   )}
                 </FormControl>

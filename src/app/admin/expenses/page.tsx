@@ -54,6 +54,14 @@ interface Breakdown {
   total: number;
 }
 
+// One money-in source: what the app counted (fees, bookings, tournament entries) and what was entered here
+interface IncomeSource {
+  name: string;
+  app: number;
+  entered: number;
+  total: number;
+}
+
 interface Summary {
   total: number;
   previousTotal: number;
@@ -61,7 +69,7 @@ interface Summary {
   byCategory: Breakdown[];
   byPerson: Breakdown[];
   byMethod: Breakdown[];
-  income: { fees: number; bookings: number; tournaments: number; other: number; byCategory: Breakdown[]; total: number };
+  income: { fees: number; bookings: number; tournaments: number; other: number; byCategory: Breakdown[]; sources: IncomeSource[]; total: number };
   net: number;
   reserve: { tracked: boolean; opening: number | null; closing: number | null; openingBalance: number; openingMonth: string };
 }
@@ -147,6 +155,53 @@ function BreakdownBars({ title, rows, total, color = "primary.main" }: { title: 
   );
 }
 
+// Money in by source: what the app recorded (member fees by programme, court bookings by sport,
+// tournament entries) beside the money-in entries typed under the same category, so cash in hand
+// can be tallied line by line.
+function IncomeSources({ rows, total }: { rows: IncomeSource[]; total: number }) {
+  const num = { textAlign: "right" as const, whiteSpace: "nowrap" as const };
+  const app = rows.reduce((s, r) => s + r.app, 0);
+  const entered = rows.reduce((s, r) => s + r.entered, 0);
+  return (
+    <Paper variant="outlined" sx={{ p: { xs: 1.5, sm: 2 } }} data-testid="income-sources">
+      <Typography variant="subtitle2" sx={{ mb: 1 }}>Money in by source</Typography>
+      {rows.length === 0 ? (
+        <Typography variant="body2" color="text.secondary">Nothing yet</Typography>
+      ) : (
+        <Table size="small" sx={{ "& td, & th": { px: 0.75, py: 0.6, "&:first-of-type": { pl: 0 }, "&:last-of-type": { pr: 0 } } }}>
+          <TableHead>
+            <TableRow>
+              <TableCell>Source</TableCell>
+              <TableCell sx={num}>In the app</TableCell>
+              <TableCell sx={num}>Entered here</TableCell>
+              <TableCell sx={num}>Total</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {rows.map((r) => (
+              <TableRow key={r.name}>
+                <TableCell>{r.name}</TableCell>
+                <TableCell sx={{ ...num, color: r.app ? "text.primary" : "text.disabled" }}>{r.app ? rupees(r.app) : "–"}</TableCell>
+                <TableCell sx={{ ...num, color: r.entered ? "text.primary" : "text.disabled" }}>{r.entered ? rupees(r.entered) : "–"}</TableCell>
+                <TableCell sx={{ ...num, fontWeight: 600, color: "success.main" }}>{rupees(r.total)}</TableCell>
+              </TableRow>
+            ))}
+            <TableRow sx={{ "& td": { borderBottom: 0, fontWeight: 700 } }}>
+              <TableCell>Total</TableCell>
+              <TableCell sx={num}>{rupees(app)}</TableCell>
+              <TableCell sx={num}>{rupees(entered)}</TableCell>
+              <TableCell sx={{ ...num, color: "success.main" }}>{rupees(total)}</TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      )}
+      <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>
+        In the app = member fees, court bookings and tournament entries recorded in the app. Entered here = money-in entries added on this page.
+      </Typography>
+    </Paper>
+  );
+}
+
 export default function MoneyPage() {
   const theme = useTheme();
   const fullScreen = useMediaQuery(theme.breakpoints.down("sm"));
@@ -218,12 +273,9 @@ export default function MoneyPage() {
 
   const exportCsv = () => {
     const header = ["Date", "Type", "Description", "Category", "Paid by / received by", "Method", "Amount"];
+    // What the app counted by itself, one row per source (fees by programme, bookings by sport, tournaments)
     const auto = summary
-      ? [
-          ["", "Money in", "Member fees (collected this month)", "Member fees", "", "", String(summary.income.fees)],
-          ["", "Money in", "Court bookings (played this month)", "Court bookings", "", "", String(summary.income.bookings)],
-          ["", "Money in", "Tournament entry fees", "Tournaments", "", "", String(summary.income.tournaments)],
-        ]
+      ? summary.income.sources.filter((s) => s.app > 0).map((s) => ["", "Money in", `${s.name} (recorded in the app)`, s.name, "", "", String(s.app)])
       : [];
     const rows = entries.map((e) => [
       new Date(e.date).toLocaleDateString("en-IN"),
@@ -242,15 +294,6 @@ export default function MoneyPage() {
     a.click();
     URL.revokeObjectURL(url);
   };
-
-  const incomeRows: Breakdown[] = summary
-    ? [
-        { name: "Member fees", total: summary.income.fees },
-        { name: "Court bookings", total: summary.income.bookings },
-        { name: "Tournament entries", total: summary.income.tournaments },
-        ...summary.income.byCategory,
-      ].filter((r) => r.total > 0).sort((a, b) => b.total - a.total)
-    : [];
 
   return (
     <Container maxWidth="md" sx={{ py: { xs: 2, md: 4 }, pb: 12 }}>
@@ -328,17 +371,17 @@ export default function MoneyPage() {
 
           {(summary.income.total > 0 || summary.total > 0) && (
           <Grid container spacing={1.5} sx={{ mb: 3 }}>
-            <Grid item xs={12} sm={6}>
-              <Stack spacing={1.5} sx={{ height: "100%" }}>
-                <BreakdownBars title="Money in" rows={incomeRows} total={summary.income.total} color="success.main" />
-                <BreakdownBars title="Spent by category" rows={summary.byCategory} total={summary.total} />
-              </Stack>
+            <Grid item xs={12}>
+              <IncomeSources rows={summary.income.sources} total={summary.income.total} />
             </Grid>
-            <Grid item xs={12} sm={6}>
-              <Stack spacing={1.5} sx={{ height: "100%" }}>
-                <BreakdownBars title="Paid by" rows={summary.byPerson} total={summary.total} />
-                <BreakdownBars title="Cash vs UPI (spent)" rows={summary.byMethod} total={summary.total} />
-              </Stack>
+            <Grid item xs={12} sm={4}>
+              <BreakdownBars title="Spent by category" rows={summary.byCategory} total={summary.total} />
+            </Grid>
+            <Grid item xs={12} sm={4}>
+              <BreakdownBars title="Paid by" rows={summary.byPerson} total={summary.total} />
+            </Grid>
+            <Grid item xs={12} sm={4}>
+              <BreakdownBars title="Cash vs UPI (spent)" rows={summary.byMethod} total={summary.total} />
             </Grid>
           </Grid>
           )}
@@ -578,7 +621,7 @@ function EntryDialog({
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             inputProps={{ maxLength: 200 }}
-            placeholder={income ? "e.g. Land sale advance, sponsor for Diwali cup" : "e.g. Shuttle box, EB bill, cement for new court"}
+            placeholder={income ? "e.g. Walk-in badminton cash, land sale advance, sponsor for Diwali cup" : "e.g. Shuttle box, EB bill, cement for new court"}
           />
           <Box>
             <Typography variant="subtitle2" gutterBottom>Category</Typography>
@@ -587,6 +630,11 @@ function EntryDialog({
                 <Chip key={c} label={c} color={chosen === c ? (income ? "success" : "primary") : "default"} variant={chosen === c ? "filled" : "outlined"} onClick={() => setCategory(c)} />
               ))}
             </Stack>
+            {income && (
+              <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>
+                Fees, court bookings and tournament entries recorded in the app are counted by themselves — add here only money that isn&apos;t in the app (walk-in cash, a sponsor, reserve money…). The Money in by source table shows both side by side.
+              </Typography>
+            )}
           </Box>
           <Box>
             <Typography variant="subtitle2" gutterBottom>{income ? "Received by" : "Paid by"}</Typography>

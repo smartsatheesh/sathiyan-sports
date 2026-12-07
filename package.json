@@ -14,7 +14,9 @@
     "deploy:gcp": "gcloud run deploy sathiyan-sports --source . --region asia-southeast1 --project inductive-voice-477212-d8",
     "migrate:cricket-slots:apply": "node -r dotenv/config src/scripts/migrate-cricket-booking-slots.js --apply",
     "shop:catalog:dry": "node src/scripts/seed-shop-catalog.js",
-    "shop:catalog:apply": "node src/scripts/seed-shop-catalog.js --apply"
+    "shop:catalog:apply": "node src/scripts/seed-shop-catalog.js --apply",
+    "fees:pin:dry": "node src/scripts/pin-membership-fee.js",
+    "fees:pin:apply": "node src/scripts/pin-membership-fee.js --apply"
   },
   "dependencies": {
     "@emotion/react": "^11.11.3",

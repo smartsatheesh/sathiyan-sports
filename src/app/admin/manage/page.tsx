@@ -703,14 +703,15 @@ export default function AdminDashboard() {
         return;
       }
 
-      // Check for duplicate court bookings if this is a badminton user
+      // A badminton court takes up to 9 members per slot (members paid up for this month);
+      // ask before moving someone onto a full court
       if (editUserFormData.preferredSport === 'Shuttle Badminton' && 
           editUserFormData.preferredTimeSlot && 
-          editUserFormData.selectedCourt) {
+          editUserFormData.selectedCourt &&
+          (editUserFormData.selectedCourt !== selectedUser.selectedCourt || editUserFormData.preferredTimeSlot !== selectedUser.preferredTimeSlot)) {
         
         console.log('Checking court availability for badminton user...');
         
-        // Check if there are already 6 users with same court, time slot and sport
         const availabilityResponse = await fetch('/api/check-court-availability', {
           method: 'POST',
           headers: {
@@ -727,12 +728,7 @@ export default function AdminDashboard() {
         const availabilityData = await availabilityResponse.json();
         console.log('Court availability check result:', availabilityData);
 
-        if (!availabilityData.canBook) {
-          setAlert({ 
-            type: 'error', 
-            message: `Court ${editUserFormData.selectedCourt} is fully booked for ${editUserFormData.preferredTimeSlot}. Maximum 6 slots per court. Please choose a different time slot or court.` 
-          });
-          setTimeout(() => setAlert(null), 5000);
+        if (availabilityData.requestedFull && !confirm(`${availabilityData.message}\n\nAssign court ${editUserFormData.selectedCourt} anyway?`)) {
           return;
         }
       }
