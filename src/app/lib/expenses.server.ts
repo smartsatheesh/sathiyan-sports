@@ -327,14 +327,18 @@ export async function getYearReport(year: number) {
 export const isMonth = (v: unknown) => typeof v === "string" && MONTH_RE.test(v);
 
 /** Validates and normalises a ledger entry from the request body. Returns [data, error]. */
-export async function parseExpense(body: any): Promise<[any, string | null]> {
+export async function parseExpense(
+  body: any,
+  /** Editing an entry: its own name / category stay valid even if no longer on the Settings lists */
+  keep: { paidBy?: boolean; category?: boolean } = {}
+): Promise<[any, string | null]> {
   const settings = await getSiteSettings();
   const type: EntryType = body.type === "income" ? "income" : "expense";
   const amount = Number(body.amount);
   if (!Number.isFinite(amount) || amount <= 0 || amount > 100_000_000) return [null, "Enter an amount"];
   const description = String(body.description || "").trim();
   if (!description) return [null, type === "income" ? "Say where the money came from" : "Say what the money was for"];
-  if (!settings.expenses.people.includes(body.paidBy) && !body.allowLegacy) {
+  if (!settings.expenses.people.includes(body.paidBy) && !keep.paidBy) {
     return [null, type === "income" ? "Choose who received it" : "Choose who paid"];
   }
   // Money in: a membership ("Football · Kids") or booking ("Football booking") category from the
@@ -342,7 +346,7 @@ export async function parseExpense(body: any): Promise<[any, string | null]> {
   const known = type === "income"
     ? isIncomeCategory(String(body.category), settings.expenses.incomeCategories)
     : settings.expenses.categories.includes(body.category);
-  if (!known && !body.allowLegacy) return [null, "Choose a category"];
+  if (!known && !keep.category) return [null, "Choose a category"];
   const paymentMethod = body.paymentMethod === "gpay" || body.paymentMethod === "upi" ? "gpay" : "cash";
   const date = body.date ? new Date(body.date) : new Date();
   if (Number.isNaN(date.getTime())) return [null, "Invalid date"];

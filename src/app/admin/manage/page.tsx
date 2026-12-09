@@ -251,6 +251,9 @@ export default function AdminDashboard() {
   
   // Edit User Dialog states
   const [editUserDialogOpen, setEditUserDialogOpen] = useState(false);
+  // A refused save is shown inside the edit dialog (the page alert sits behind it)
+  const [editUserError, setEditUserError] = useState('');
+  const [savingUser, setSavingUser] = useState(false);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   
   // Booking edit state
@@ -626,11 +629,14 @@ export default function AdminDashboard() {
       });
     }
     
+    setEditUserError('');
     setEditUserDialogOpen(true);
   };
 
     const handleUserUpdate = async () => {
-    if (!selectedUser) return;
+    if (!selectedUser || savingUser) return;
+    setEditUserError('');
+    setSavingUser(true);
 
     console.log('Starting user update...');
     console.log('Edit user form data:', editUserFormData);
@@ -644,6 +650,7 @@ export default function AdminDashboard() {
           type: "error", 
           message: "ChampID is required for all users" 
         });
+        setEditUserError("ChampID is required for all users");
         setTimeout(() => setAlert(null), 5000);
         return;
       }
@@ -656,6 +663,7 @@ export default function AdminDashboard() {
           type: "error", 
           message: "Please provide a valid and available ChampID before saving" 
         });
+        setEditUserError("Please provide a valid and available ChampID before saving");
         setTimeout(() => setAlert(null), 5000);
         return;
       }
@@ -723,6 +731,9 @@ export default function AdminDashboard() {
           selectedCourt: editUserFormData.selectedCourt,
           subscriptionType: editUserFormData.subscriptionType,
           paymentStatus: editUserFormData.paymentStatus,
+          // The owner's note on the member ('' clears it) and fixed / flexible timing
+          comments: editUserFormData.comments,
+          ...((editUserFormData.mode === 'fixed' || editUserFormData.mode === 'flexible') && { mode: editUserFormData.mode }),
           height: editUserFormData.height ? parseFloat(editUserFormData.height) : undefined,
           weight: editUserFormData.weight ? parseFloat(editUserFormData.weight) : undefined,
           bmi: editUserFormData.bmi ? parseFloat(editUserFormData.bmi) : undefined,
@@ -771,10 +782,11 @@ export default function AdminDashboard() {
         throw new Error(data.message || 'Failed to update user');
       }
     } catch (err) {
-      setAlert({ 
-        type: 'error', 
-        message: err instanceof Error ? err.message : 'Failed to update user' 
-      });
+      const message = err instanceof Error ? err.message : 'Failed to update user';
+      setAlert({ type: 'error', message });
+      setEditUserError(message);
+    } finally {
+      setSavingUser(false);
     }
     
     setTimeout(() => setAlert(null), 3000);
@@ -1786,7 +1798,7 @@ export default function AdminDashboard() {
                       />
                     </TableCell>
                     <TableCell>
-                      <Typography variant="body2" sx={{ maxWidth: 100, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      <Typography variant="body2" title={user.comments || undefined} sx={{ maxWidth: 100, overflow: 'hidden', textOverflow: 'ellipsis' }}>
                         {user.comments || '-'}
                       </Typography>
                     </TableCell>
@@ -2624,6 +2636,7 @@ export default function AdminDashboard() {
                   value={editUserFormData.comments}
                   onChange={(e) => setEditUserFormData(prev => ({ ...prev, comments: e.target.value }))}
                   placeholder="Any additional comments or notes..."
+                  inputProps={{ maxLength: 1000 }}
                 />
               </Grid>
               
@@ -2643,12 +2656,17 @@ export default function AdminDashboard() {
                 </FormControl>
               </Grid>
             </Grid>
+            {editUserError && (
+              <Alert severity="error" sx={{ mt: 2 }} data-testid="edit-user-error">
+                {editUserError}
+              </Alert>
+            )}
           </Box>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setEditUserDialogOpen(false)}>Cancel</Button>
-          <Button onClick={handleUserUpdate} variant="contained" color="primary">
-            Save Changes
+          <Button onClick={() => setEditUserDialogOpen(false)} disabled={savingUser}>Cancel</Button>
+          <Button onClick={handleUserUpdate} variant="contained" color="primary" disabled={savingUser}>
+            {savingUser ? 'Saving…' : 'Save Changes'}
           </Button>
         </DialogActions>
       </Dialog>

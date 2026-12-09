@@ -11,6 +11,10 @@ import { authOptions } from "@/app/lib/authConfig";
 import { ASSIGNABLE_ROLES, isOwner } from "@/app/lib/roles";
 import { dobError } from "@/app/lib/age";
 import { normalizeSlots } from "@/app/lib/memberSlots";
+import { getISTTodayStart } from "@/app/lib/istDate";
+
+// Longest note the owner can keep on a member (Users → edit → Comments)
+const COMMENTS_MAX = 1000;
 
 // GET - Fetch a specific user
 export async function GET(req: NextRequest, { params }: { params: { userId: string } }) {
@@ -75,6 +79,23 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
       updateData.preferredTimeSlot = normalizeSlots(updateData.preferredTimeSlot);
     }
 
+    // The owner's note on the member: trimmed, an empty box clears it
+    if ("comments" in updateData) {
+      const comments = String(updateData.comments ?? "").trim();
+      if (comments.length > COMMENTS_MAX) {
+        return NextResponse.json(
+          { message: `Comments can be up to ${COMMENTS_MAX.toLocaleString("en-IN")} characters`, success: false },
+          { status: 400 }
+        );
+      }
+      updateData.comments = comments;
+    }
+
+    // Fixed or flexible timing; anything else (the form's "None") keeps what is stored
+    if ("mode" in updateData && !["fixed", "flexible"].includes(updateData.mode)) {
+      delete updateData.mode;
+    }
+
     if ("dateOfBirth" in updateData) {
       const dob = String(updateData.dateOfBirth || "").trim();
       const dobProblem = dobError(dob);
@@ -109,25 +130,40 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
       );
     }
 
-    // Check if critical fields are being changed (sport, subscription type, court)
-    const criticalFieldsChanged = 
-      updateData.preferredSport !== currentUser.preferredSport ||
-      updateData.subscriptionType !== currentUser.subscriptionType ||
-      updateData.selectedCourt !== currentUser.selectedCourt;
+    // Is the sport, the plan or the court really being changed? The edit form sends every field,
+    // with '' for one the member never had — and '' is never written (see the clean-up below), so
+    // it is not a change. The court is only kept for badminton.
+    const text = (value: any) => String(value ?? "").trim();
+    const willChange = (field: string, whenMissing = "") => {
+      const next = text(updateData[field]);
+      return next !== "" && next !== (text(currentUser[field]) || whenMissing);
+    };
+    // Training times are compared as slots, so an older spelling of the same time is not a change
+    const slotsOf = (value: any) => normalizeSlots(text(value)) || text(value);
+    const criticalFieldsChanged =
+      willChange("preferredSport") ||
+      willChange("subscriptionType") ||
+      (updateData.preferredSport === "Shuttle Badminton" && willChange("selectedCourt"));
 
-    // If critical fields are being changed, check for existing bookings
+    // A real change waits until the member's bookings still to be played are done or cancelled.
+    // Bookings already played stay "confirmed" for good, so only today's and later ones count,
+    // and a member is matched only by an email or phone they actually have.
     if (criticalFieldsChanged) {
-      const existingBookings = await (Booking.find as any)({
-        $or: [
-          { customerEmail: currentUser.email },
-          { customerPhone: currentUser.phone || currentUser.mobile }
-        ],
-        bookingStatus: { $in: ['pending', 'confirmed'] }
-      });
+      const sameCustomer: any[] = [];
+      if (currentUser.email) sameCustomer.push({ customerEmail: currentUser.email });
+      const phone = currentUser.phone || currentUser.mobile;
+      if (phone) sameCustomer.push({ customerPhone: phone });
+      const existingBookings = sameCustomer.length
+        ? await (Booking.find as any)({
+            $or: sameCustomer,
+            bookingStatus: { $in: ['pending', 'confirmed'] },
+            date: { $gte: getISTTodayStart() }
+          })
+        : [];
 
       if (existingBookings.length > 0) {
         return NextResponse.json({
-          message: "Cannot modify user details as they have existing bookings. Please cancel or complete their bookings first.",
+          message: "This member has a booking still to be played, so the sport, plan or court can't be changed yet. Cancel or finish the booking first — other details can be saved.",
           success: false,
           existingBookings: existingBookings.length
         }, { status: 400 });
@@ -301,8 +337,11 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
 
     if (shouldDeleteSubscription) {
       try {
+        // Only an entry that was never paid goes. Recorded payments are the fee ledger: they are
+        // corrected or removed on the fee board (edit / delete period), never by editing the member.
         const deletedSubscription = await (Subscription.findOneAndDelete as any)({ 
-          userId: user._id 
+          userId: user._id,
+          paymentStatus: { $ne: 'Paid' }
         });
         
         if (deletedSubscription) {
@@ -325,12 +364,13 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
        currentUser.subscribed === 'Yes' || currentUser.subscribed === 'yes') &&
       !(await (Subscription.findOne as any)({ userId: userId }));
 
-    // Check if pricing-related fields have changed that would affect subscription amount
-    const pricingFieldsChanged = 
-      updateData.champType !== currentUser.champType ||
-      updateData.subscriptionType !== currentUser.subscriptionType ||
-      updateData.gender !== currentUser.gender ||
-      updateData.preferredTimeSlot !== currentUser.preferredTimeSlot;
+    // Has something the fee depends on really changed? (The form sends every field; an empty
+    // one, or "adult" for a member with no champion type, is what was there already.)
+    const pricingFieldsChanged =
+      willChange("champType", "adult") ||
+      willChange("subscriptionType") ||
+      willChange("gender") ||
+      (text(updateData.preferredTimeSlot) !== "" && slotsOf(updateData.preferredTimeSlot) !== slotsOf(currentUser.preferredTimeSlot));
 
     // Check if subscription-related fields have changed (for existing subscriptions)
     const subscriptionFieldsChanged = 
@@ -555,9 +595,14 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
           // Update existing subscription with latest user details and payment status
           const subscriptionType = updateData.subscriptionType || currentUser.subscriptionType;
           
+          // A recorded payment keeps its status and amount whatever is edited on the member
+          const recorded = existingSubscription.paymentStatus === 'Paid';
+
           // Determine payment status
           let subscriptionPaymentStatus = existingSubscription.paymentStatus || 'Pending';
-          if (updateData.paymentStatus === 'completed' || currentUser.paymentStatus === 'completed') {
+          if (recorded) {
+            // stays Paid
+          } else if (updateData.paymentStatus === 'completed' || currentUser.paymentStatus === 'completed') {
             subscriptionPaymentStatus = 'Paid';
           } else if (updateData.paymentStatus === 'failed' || currentUser.paymentStatus === 'failed') {
             subscriptionPaymentStatus = 'Failed';
@@ -582,7 +627,7 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
 
           // Recalculate amount if pricing fields changed
           let updatedAmount = existingSubscription.amount;
-          if (pricingFieldsChanged || shouldUpdateSubscriptionAmount) {
+          if (!recorded && (pricingFieldsChanged || shouldUpdateSubscriptionAmount)) {
             updatedAmount = calculateSubscriptionAmount(
               updateData.champType || currentUser.champType,
               subscriptionType,
@@ -651,8 +696,10 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
             updateData.preferredTimeSlot || currentUser.preferredTimeSlot
           );
 
+          // The amount of a recorded payment is what was paid — only an unpaid entry follows the new price
+          const recorded = existingSubscription.paymentStatus === 'Paid';
           await (Subscription.findByIdAndUpdate as any)(existingSubscription._id, { 
-            amount: newAmount,
+            ...(recorded ? {} : { amount: newAmount }),
             subscriptionType: updateData.subscriptionType || currentUser.subscriptionType,
             preferredSport: updateData.preferredSport || currentUser.preferredSport,
             preferredTimeSlot: updateData.preferredTimeSlot || currentUser.preferredTimeSlot,
@@ -660,7 +707,7 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
             updatedAt: new Date()
           });
 
-          console.log(`💰 SUBSCRIPTION AMOUNT UPDATED: ${user.name} subscription amount changed from ₹${existingSubscription.amount} to ₹${newAmount} due to pricing field changes`);
+          if (!recorded) console.log(`💰 SUBSCRIPTION AMOUNT UPDATED: ${user.name} subscription amount changed from ₹${existingSubscription.amount} to ₹${newAmount} due to pricing field changes`);
         }
       } catch (amountUpdateError) {
         console.error(`⚠️ Failed to update subscription amount for ${user.name}:`, amountUpdateError);

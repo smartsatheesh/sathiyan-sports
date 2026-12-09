@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Box,
@@ -17,6 +17,7 @@ import {
   Grid,
   IconButton,
   InputAdornment,
+  Link,
   MenuItem,
   Paper,
   Stack,
@@ -33,7 +34,7 @@ import {
   useMediaQuery,
   useTheme,
 } from "@mui/material";
-import { Add, ChevronLeft, ChevronRight, DeleteOutline, Download, Search } from "@mui/icons-material";
+import { Add, ChevronLeft, ChevronRight, DeleteOutline, Download, EditOutlined, Search } from "@mui/icons-material";
 import { useSession } from "next-auth/react";
 import { useSiteSettings } from "@/app/hooks/useSiteSettings";
 import { CHAMP_TYPES } from "@/app/lib/pricing";
@@ -137,6 +138,19 @@ const monthLabel = (month: string, short = false) => {
 const dayLabel = (iso: string) =>
   new Date(iso).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
 const isIncome = (e: Entry) => e.type === "income";
+// The category an entry is counted under in the tallies (two-day-old money-in names are mapped)
+const categoryOf = (e: Entry) => (isIncome(e) ? LEGACY_INCOME_CATEGORIES[e.category] || e.category : e.category);
+
+// A line tapped in one of the tallies: the ledger entries behind it
+interface EntryPick {
+  type: EntryType;
+  by: "category" | "person";
+  name: string;
+}
+const pickLabel = (p: EntryPick) =>
+  `${p.type === "income" ? "Money in" : "Expenses"} · ${p.by === "person" ? (p.type === "income" ? "received by " : "paid by ") : ""}${p.name}`;
+// An amount in a tally that opens its entries
+const amountLinkSx = { font: "inherit", fontWeight: 600, verticalAlign: "baseline" } as const;
 const vsLast = (now: number, before: number) =>
   before ? `${now - before >= 0 ? "▲" : "▼"} ${rupees(Math.abs(now - before))} vs last month` : undefined;
 
@@ -153,7 +167,7 @@ function StatTile({ label, value, sub, valueColor }: { label: string; value: str
 }
 
 // Ranked horizontal bars, one hue (magnitude). Label and value are always visible as text.
-function BreakdownBars({ title, rows, total, color = "primary.main" }: { title: string; rows: Breakdown[]; total: number; color?: string }) {
+function BreakdownBars({ title, rows, total, color = "primary.main", onPick }: { title: string; rows: Breakdown[]; total: number; color?: string; onPick?: (name: string) => void }) {
   const max = Math.max(...rows.map((r) => r.total), 1);
   return (
     <Paper variant="outlined" sx={{ p: 2, height: "100%" }}>
@@ -164,7 +178,13 @@ function BreakdownBars({ title, rows, total, color = "primary.main" }: { title: 
         <Stack spacing={1.25}>
           {rows.map((r) => (
             <Tooltip key={r.name} title={`${r.name}: ${rupees(r.total)} (${Math.round((r.total / (total || 1)) * 100)}%)`} placement="top">
-              <Box>
+              <Box
+                component={onPick ? "button" : "div"}
+                type={onPick ? "button" : undefined}
+                onClick={onPick ? () => onPick(r.name) : undefined}
+                aria-label={onPick ? `Show the entries of ${r.name}` : undefined}
+                sx={onPick ? { display: "block", width: "100%", p: 0, border: 0, background: "none", font: "inherit", color: "inherit", textAlign: "left", cursor: "pointer", borderRadius: 1, "&:hover": { bgcolor: "action.hover" } } : undefined}
+              >
                 <Stack direction="row" justifyContent="space-between" sx={{ mb: 0.5 }}>
                   <Typography variant="body2" noWrap sx={{ pr: 1 }}>{r.name}</Typography>
                   <Typography variant="body2" fontWeight={600}>{rupees(r.total)}</Typography>
@@ -176,6 +196,11 @@ function BreakdownBars({ title, rows, total, color = "primary.main" }: { title: 
             </Tooltip>
           ))}
         </Stack>
+      )}
+      {onPick && rows.length > 0 && (
+        <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1.25 }}>
+          Tap a line to see and edit its entries.
+        </Typography>
       )}
     </Paper>
   );
@@ -189,7 +214,7 @@ const dashOr = (n: number) => (n ? rupees(n) : "–");
 // Money in by source, under the same names as the registration form (sport · champion type) and
 // the booking page (sport booking): what the app recorded beside the money-in entries typed
 // under that category, so cash in hand can be tallied line by line.
-function IncomeSources({ rows, total }: { rows: IncomeSource[]; total: number }) {
+function IncomeSources({ rows, total, onPick }: { rows: IncomeSource[]; total: number; onPick: (name: string) => void }) {
   const app = rows.reduce((s, r) => s + r.app, 0);
   const entered = rows.reduce((s, r) => s + r.entered, 0);
   const kinds = (["membership", "booking", "other"] as IncomeKind[]).filter((k) => rows.some((r) => r.kind === k));
@@ -223,7 +248,13 @@ function IncomeSources({ rows, total }: { rows: IncomeSource[]; total: number })
                     <TableRow key={r.name}>
                       <TableCell>{r.name}</TableCell>
                       <TableCell sx={{ ...numCell, color: r.app ? "text.primary" : "text.disabled" }}>{dashOr(r.app)}</TableCell>
-                      <TableCell sx={{ ...numCell, color: r.entered ? "text.primary" : "text.disabled" }}>{dashOr(r.entered)}</TableCell>
+                      <TableCell sx={{ ...numCell, color: r.entered ? "text.primary" : "text.disabled" }}>
+                        {r.entered ? (
+                          <Link component="button" type="button" underline="always" onClick={() => onPick(r.name)} aria-label={`Show and edit the ${r.name} entries`} sx={amountLinkSx}>
+                            {rupees(r.entered)}
+                          </Link>
+                        ) : "–"}
+                      </TableCell>
                       <TableCell sx={{ ...numCell, fontWeight: 600, color: "success.main" }}>{rupees(r.total)}</TableCell>
                     </TableRow>
                   ))}
@@ -242,12 +273,15 @@ function IncomeSources({ rows, total }: { rows: IncomeSource[]; total: number })
       <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>
         In the app = member fees (by the member&apos;s sport and champion type), bookings and tournament entries recorded in the app. Entered here = money-in entries added on this page.
       </Typography>
+      <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.5 }} data-testid="where-to-edit">
+        To change a figure: tap an amount under &quot;Entered here&quot; to open those entries. What is in the app is changed where it was recorded — member fees on the <Link href="/admin/fees">Fee board</Link>, bookings in <Link href="/admin/manage">Bookings</Link>, tournament entries in <Link href="/admin/tournaments">Tournaments</Link>.
+      </Typography>
     </Paper>
   );
 }
 
 // Who received the money in: fees taken at the desk plus money-in entries, per person.
-function IncomeReceivers({ rows }: { rows: IncomeReceiver[] }) {
+function IncomeReceivers({ rows, onPick }: { rows: IncomeReceiver[]; onPick: (name: string) => void }) {
   return (
     <Paper variant="outlined" sx={{ p: { xs: 1.5, sm: 2 }, height: "100%" }} data-testid="income-receivers">
       <Typography variant="subtitle2" sx={{ mb: 1 }}>Money in, by who received it</Typography>
@@ -268,7 +302,13 @@ function IncomeReceivers({ rows }: { rows: IncomeReceiver[] }) {
               <TableRow key={r.name} sx={{ "&:last-of-type td": { borderBottom: 0 } }}>
                 <TableCell>{r.name}</TableCell>
                 <TableCell sx={{ ...numCell, color: r.fees ? "text.primary" : "text.disabled" }}>{dashOr(r.fees)}</TableCell>
-                <TableCell sx={{ ...numCell, color: r.entered ? "text.primary" : "text.disabled" }}>{dashOr(r.entered)}</TableCell>
+                <TableCell sx={{ ...numCell, color: r.entered ? "text.primary" : "text.disabled" }}>
+                  {r.entered ? (
+                    <Link component="button" type="button" underline="always" onClick={() => onPick(r.name)} aria-label={`Show and edit the money-in entries received by ${r.name}`} sx={amountLinkSx}>
+                      {rupees(r.entered)}
+                    </Link>
+                  ) : "–"}
+                </TableCell>
                 <TableCell sx={{ ...numCell, fontWeight: 600 }}>{rupees(r.total)}</TableCell>
               </TableRow>
             ))}
@@ -354,6 +394,20 @@ export default function MoneyPage() {
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<Partial<Entry> | null>(null);
+  // The entries list: all, only money in or only expenses — or the entries behind one tally line
+  const [show, setShow] = useState<"all" | EntryType>("all");
+  const [pick, setPick] = useState<EntryPick | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const showEntries = (p: EntryPick) => {
+    setPick(p);
+    setShow(p.type);
+    setQuery("");
+    requestAnimationFrame(() => listRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
+  // A tally line belongs to the month or dates it was tapped in
+  useEffect(() => {
+    setPick(null);
+  }, [month, view, from, to]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -395,11 +449,17 @@ export default function MoneyPage() {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return entries;
-    return entries.filter((e) =>
-      [e.description, e.category, e.paidBy].some((v) => (v || "").toLowerCase().includes(q))
-    );
-  }, [entries, query]);
+    return entries.filter((e) => {
+      const type: EntryType = isIncome(e) ? "income" : "expense";
+      if (show !== "all" && type !== show) return false;
+      if (pick && (type !== pick.type || (pick.by === "category" ? categoryOf(e) : e.paidBy) !== pick.name)) return false;
+      return !q || [e.description, e.category, e.paidBy].some((v) => (v || "").toLowerCase().includes(q));
+    });
+  }, [entries, query, show, pick]);
+  const incomeCount = useMemo(() => entries.filter(isIncome).length, [entries]);
+  const narrowed = show !== "all" || Boolean(pick) || Boolean(query.trim());
+  const shownIn = filtered.reduce((s, e) => s + (isIncome(e) ? e.amount : 0), 0);
+  const shownOut = filtered.reduce((s, e) => s + (isIncome(e) ? 0 : e.amount), 0);
 
   const byDay = useMemo(() => {
     const groups: { day: string; items: Entry[]; net: number }[] = [];
@@ -440,8 +500,9 @@ export default function MoneyPage() {
     URL.revokeObjectURL(url);
   };
 
+  // pt, not py: a responsive py would cancel the bottom room that keeps the last entry clear of the Add button
   return (
-    <Container maxWidth="md" sx={{ py: { xs: 2, md: 4 }, pb: 12 }}>
+    <Container maxWidth="md" sx={{ pt: { xs: 2, md: 4 }, pb: "calc(96px + env(safe-area-inset-bottom, 0px))" }}>
       <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 2 }}>
         <Typography variant="h5" fontWeight={800}>Money</Typography>
         <Stack direction="row" spacing={1} alignItems="center">
@@ -539,22 +600,49 @@ export default function MoneyPage() {
               <InVsOut income={summary.income.total} spent={summary.total} />
             </Grid>
             <Grid item xs={12} sm={7}>
-              <IncomeReceivers rows={summary.income.byReceiver} />
+              <IncomeReceivers rows={summary.income.byReceiver} onPick={(name) => showEntries({ type: "income", by: "person", name })} />
             </Grid>
             <Grid item xs={12}>
-              <IncomeSources rows={summary.income.sources} total={summary.income.total} />
+              <IncomeSources rows={summary.income.sources} total={summary.income.total} onPick={(name) => showEntries({ type: "income", by: "category", name })} />
             </Grid>
             <Grid item xs={12} sm={4}>
-              <BreakdownBars title="Spent by category" rows={summary.byCategory} total={summary.total} />
+              <BreakdownBars title="Spent by category" rows={summary.byCategory} total={summary.total} onPick={(name) => showEntries({ type: "expense", by: "category", name })} />
             </Grid>
             <Grid item xs={12} sm={4}>
-              <BreakdownBars title="Paid by" rows={summary.byPerson} total={summary.total} />
+              <BreakdownBars title="Paid by" rows={summary.byPerson} total={summary.total} onPick={(name) => showEntries({ type: "expense", by: "person", name })} />
             </Grid>
             <Grid item xs={12} sm={4}>
               <BreakdownBars title="Cash vs UPI (spent)" rows={summary.byMethod} total={summary.total} />
             </Grid>
           </Grid>
           )}
+
+          <Box ref={listRef} sx={{ scrollMarginTop: 80 }} data-testid="entries">
+            <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ flexWrap: "wrap", gap: 1, mb: 0.5 }}>
+              <Typography variant="subtitle1" fontWeight={800}>Entries</Typography>
+              <ToggleButtonGroup
+                size="small"
+                exclusive
+                value={show}
+                aria-label="Which entries to show"
+                onChange={(_, v) => {
+                  if (!v) return;
+                  setShow(v);
+                  setPick(null);
+                }}
+              >
+                <ToggleButton value="all">All ({entries.length})</ToggleButton>
+                <ToggleButton value="income">Money in ({incomeCount})</ToggleButton>
+                <ToggleButton value="expense">Expenses ({entries.length - incomeCount})</ToggleButton>
+              </ToggleButtonGroup>
+            </Stack>
+            <Typography variant="caption" color="text.secondary" component="div" sx={{ mb: 1.5 }}>
+              Tap an entry to change its amount, date, category or person, or to delete it.
+            </Typography>
+            {pick && (
+              <Chip label={pickLabel(pick)} color="primary" variant="outlined" onDelete={() => setPick(null)} sx={{ mb: 1.5, maxWidth: "100%" }} data-testid="entries-pick" />
+            )}
+          </Box>
 
           <TextField
             fullWidth
@@ -563,12 +651,21 @@ export default function MoneyPage() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             InputProps={{ startAdornment: <InputAdornment position="start"><Search /></InputAdornment> }}
-            sx={{ mb: 2 }}
+            sx={{ mb: narrowed ? 1 : 2 }}
           />
+          {narrowed && filtered.length > 0 && (
+            <Typography variant="caption" color="text.secondary" component="div" sx={{ mb: 1.5 }} data-testid="entries-shown">
+              {filtered.length} {filtered.length === 1 ? "entry" : "entries"}
+              {shownIn > 0 && ` · money in ${rupees(shownIn)}`}
+              {shownOut > 0 && ` · spent ${rupees(shownOut)}`}
+            </Typography>
+          )}
 
           {byDay.length === 0 ? (
             <Typography color="text.secondary" textAlign="center" sx={{ py: 4 }}>
-              No entries {query ? "match your search" : view === "dates" ? "for these dates" : "this month"}. Fees, bookings and tournament entries are counted automatically.
+              {narrowed
+                ? "No entries match."
+                : `No entries ${view === "dates" ? "for these dates" : "this month"}. Fees, bookings and tournament entries are counted automatically.`}
             </Typography>
           ) : (
             <Stack spacing={2}>
@@ -584,9 +681,10 @@ export default function MoneyPage() {
                       <Stack
                         direction="row"
                         alignItems="center"
-                        spacing={1.5}
+                        spacing={1}
                         onClick={() => setEditing(e)}
-                        sx={{ px: 2, py: 1.25, cursor: "pointer", "&:hover": { bgcolor: "action.hover" } }}
+                        data-testid="entry-row"
+                        sx={{ pl: 2, pr: 1, py: 1, cursor: "pointer", "&:hover": { bgcolor: "action.hover" } }}
                       >
                         <Box sx={{ flex: 1, minWidth: 0 }}>
                           <Typography noWrap>{e.description}</Typography>
@@ -598,6 +696,10 @@ export default function MoneyPage() {
                         <Typography fontWeight={700} color={isIncome(e) ? "success.main" : "text.primary"} sx={{ whiteSpace: "nowrap" }}>
                           {isIncome(e) ? "+" : "−"}{rupees(e.amount)}
                         </Typography>
+                        {/* the tap bubbles to the row, which opens the entry */}
+                        <IconButton size="small" color="primary" aria-label={`Edit ${e.description}`}>
+                          <EditOutlined fontSize="small" />
+                        </IconButton>
                       </Stack>
                     </React.Fragment>
                   ))}
@@ -876,9 +978,9 @@ function EntryDialog({
       </DialogContent>
       <DialogActions sx={{ px: 3, py: 2 }}>
         {!isNew && (
-          <IconButton color="error" onClick={remove} disabled={saving} aria-label="Delete entry">
-            <DeleteOutline />
-          </IconButton>
+          <Button color="error" startIcon={<DeleteOutline />} onClick={remove} disabled={saving}>
+            Delete
+          </Button>
         )}
         <Box sx={{ flex: 1 }} />
         <Button onClick={onClose} disabled={saving}>Cancel</Button>

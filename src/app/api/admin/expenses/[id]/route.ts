@@ -25,11 +25,15 @@ export async function PUT(request: NextRequest, { params }: { params: { id: stri
   const existing = await (Expense.findById as any)(params.id).lean();
   if (!existing) return NextResponse.json({ success: false, error: 'Expense not found' }, { status: 404 });
 
-  // Old entries may use names/categories since removed from Settings; allow keeping them
+  // Old entries may use a name or category since removed from Settings. Each is kept on its own:
+  // changing the amount or the category must not be refused because of an old name, and the
+  // other way round. A category only carries over while the entry stays money in / an expense.
   const body = await request.json();
   const sameType = (body.type === 'income' ? 'income' : 'expense') === (existing.type || 'expense');
-  const allowLegacy = sameType && body.paidBy === existing.paidBy && body.category === existing.category;
-  const [data, error] = await parseExpense({ ...body, allowLegacy });
+  const [data, error] = await parseExpense(body, {
+    paidBy: body.paidBy === existing.paidBy,
+    category: sameType && body.category === existing.category,
+  });
   if (error) return NextResponse.json({ success: false, error }, { status: 400 });
 
   const expense = await (Expense.findByIdAndUpdate as any)(

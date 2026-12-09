@@ -39,7 +39,7 @@ export async function POST(request: NextRequest) {
   if (session?.user?.role !== 'admin') {
     return NextResponse.json({ success: false, error: 'Admin access required' }, { status: 403 });
   }
-  const [data, error] = await parseExpense({ ...(await request.json()), allowLegacy: false });
+  const [data, error] = await parseExpense(await request.json());
   if (error) return NextResponse.json({ success: false, error }, { status: 400 });
 
   await connectToMongoose();
