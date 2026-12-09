@@ -3,7 +3,8 @@ import { connectToMongoose } from '@/app/server/mongodb';
 import Booking from '@/app/models/Booking';
 import { getServerSession } from 'next-auth/next';
 import { authOptions } from '@/app/lib/authConfig';
-import { addDaysFromISTDayStart, getISTDayStart, getISTTodayStart } from '@/app/lib/istDate';
+import { addDaysFromISTDayStart, getISTDayStart, getISTTodayStart, toISTDateString } from '@/app/lib/istDate';
+import { endedSlot } from '@/app/lib/bookingSlots';
 import { findBlockingConflicts } from '@/app/lib/bookingConflicts';
 import { getSiteSettings } from '@/app/lib/settings.server';
 import { bookingPeople, bookingRuleError, calculateBookingPrice, getCourt } from '@/app/lib/pricing';
@@ -56,6 +57,7 @@ function splitCrossMidnightSlots(slots: string[]): {
 }
 
 const BADMINTON_COURTS = ['S1', 'S2', 'S3'];
+const TIME_PASSED = 'That time has already passed. Please choose a later time.';
 const newReference = (prefix: string) => `${prefix}_${Date.now()}_${Math.random().toString(36).substr(2, 6).toUpperCase()}`;
 
 interface GroupLine {
@@ -111,8 +113,24 @@ async function createGroupBooking(opts: {
 
   const bookingDate = getISTDayStart(date);
   const nextDate = addDaysFromISTDayStart(bookingDate, 1);
-  if (!isAdmin && bookingDate < getISTTodayStart()) {
+  // Courts picked only after midnight on the booking day are bookings for the next date
+  const firstDate = lines.some((l) => l.slots.length > 0) ? bookingDate : nextDate;
+  if (!isAdmin && firstDate < getISTTodayStart()) {
     return NextResponse.json({ success: false, message: 'Past-date booking is allowed only for admins' }, { status: 403 });
+  }
+  // Customers can't book a slot that has already ended (India time); the owner may back-fill
+  if (!isAdmin) {
+    const day = String(date).slice(0, 10);
+    const nextDay = toISTDateString(nextDate);
+    for (const line of lines) {
+      const split = splitCrossMidnightSlots(line.slots);
+      const ended = line.nextSlots.length > 0
+        ? endedSlot(day, line.slots) || endedSlot(nextDay, line.nextSlots)
+        : split.spansMidnight
+          ? endedSlot(day, split.sameDaySlots) || endedSlot(nextDay, split.nextDaySlots)
+          : endedSlot(day, line.slots);
+      if (ended) return NextResponse.json({ success: false, message: `Court ${line.court}: ${TIME_PASSED}` }, { status: 400 });
+    }
   }
 
   // Price each court from the owner's settings; customers must follow the booking rules
@@ -323,6 +341,20 @@ export async function POST(request: NextRequest) {
     }
 
     const { spansMidnight, sameDaySlots, nextDaySlots } = splitCrossMidnightSlots(parsedSlots);
+
+    // Customers can't book a slot that has already ended (India time); the owner may back-fill
+    if (!isAdmin) {
+      const day = String(date).slice(0, 10);
+      const nextDay = toISTDateString(addDaysFromISTDayStart(bookingDate, 1));
+      const ended = hasExplicitNextDayPayload
+        ? endedSlot(day, parsedSlots) || endedSlot(String(requestedNextDayDate).slice(0, 10), parsedNextDaySlots)
+        : spansMidnight
+          ? endedSlot(day, sameDaySlots) || endedSlot(nextDay, nextDaySlots)
+          : endedSlot(day, parsedSlots);
+      if (ended) {
+        return NextResponse.json({ success: false, message: TIME_PASSED }, { status: 400 });
+      }
+    }
 
     if (hasExplicitNextDayPayload) {
       const explicitPrimaryDate = getISTDayStart(date);

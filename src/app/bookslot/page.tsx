@@ -25,7 +25,8 @@ import {
   Select,
   MenuItem,
   InputLabel,
-  
+  FormControlLabel,
+  Switch,
 } from "@mui/material";
 import { DatePicker } from "@mui/x-date-pickers";
 import { LocalizationProvider } from "@mui/x-date-pickers";
@@ -39,7 +40,9 @@ import {
 } from "@mui/icons-material";
 import UpiPaymentDialog from "../components/UpiPaymentDialog";
 import { useSiteSettings } from "../hooks/useSiteSettings";
-import { bookingRuleError, calculateBookingPrice, courtPriceLabel, getCourt, EVENT_SESSIONS } from "../lib/pricing";
+import { bookingRuleError, calculateBookingPrice, courtPriceLabel, getCourt, EVENT_SESSIONS, type BlockedHours } from "../lib/pricing";
+import { buildTimeline, currentBookingDay, durationRule, expandRun, isNextDay, pastSlotCount, runOf } from "../lib/bookingSlots";
+import SlotPicker from "../components/booking/SlotPicker";
 
 // Custom weekend function that includes Friday, Saturday, and Sunday
 type SportName = "Cricket" | "Football" | "Shuttle Badminton" | "Cricket Nets" | "Functions and Events" | "Body Zorb";
@@ -114,36 +117,45 @@ const sports: Array<{
   },
 ];
 
-// Update the timeSlots generation with 30-minute intervals and sport-specific blocking
+// India time now, whatever the phone's clock is set to
+const istNow = () => {
+  const d = new Date(Date.now() + 330 * 60000);
+  return { year: d.getUTCFullYear(), month: d.getUTCMonth(), day: d.getUTCDate(), hour: d.getUTCHours(), minute: d.getUTCMinutes() };
+};
+
+// The owner's "all slots" grid (every 30 minutes of the chosen date) and the event sessions.
+// Customers pick with the start + length picker instead (components/booking/SlotPicker.tsx).
+// `blocked` are the hours kept for coaching and members (Settings); the owner is not held to
+// them, nor to past times.
 const generateTimeSlots = (
   isEvent = false,
   selectedDate: Date | null = null,
-  sport: string = "",
+  blocked: BlockedHours[] = [],
   allowPastBooking = false
 ) => {
-  const now = new Date();
-  const currentHour = now.getHours();
-  const currentMinute = now.getMinutes();
-  const isToday = selectedDate && 
-    selectedDate.getDate() === now.getDate() &&
-    selectedDate.getMonth() === now.getMonth() &&
-    selectedDate.getFullYear() === now.getFullYear();
+  const now = istNow();
+  const currentHour = now.hour;
+  const currentMinute = now.minute;
+  const isToday = selectedDate &&
+    selectedDate.getDate() === now.day &&
+    selectedDate.getMonth() === now.month &&
+    selectedDate.getFullYear() === now.year;
 
   if (isEvent) {
     return EVENT_SESSIONS.map(session => {
       let available = true;
-      
+
       // If it's today, check if the session time has passed
       if (isToday && !allowPastBooking) {
         // Extract start hour from session time
         const sessionMatch = session.time.match(/\((\d{2}):00/);
         if (sessionMatch) {
           const sessionStartHour = parseInt(sessionMatch[1], 10);
-          // Disable if session has already started (with 1 hour buffer)
+          // Disable if session has already started
           available = currentHour < sessionStartHour;
         }
       }
-      
+
       return {
         time: session.time,
         hours: session.hours,
@@ -152,74 +164,37 @@ const generateTimeSlots = (
       };
     });
   }
-  
-  const slots = [];
-  
-  // Define sport-specific blocked and hidden time ranges
-  // Blocked ranges for specific sports
-  const blockedRanges: Record<string, Array<{ start: number; startMin: number; end: number; endMin: number }>> = {
-    "Shuttle Badminton": [{ start: 17, startMin: 0, end: 19, endMin: 0 }], // 5pm-7pm blocked
-    "Cricket": [{ start: 17, startMin: 0, end: 18, endMin: 0 }], // 5pm-6pm blocked
-    "Football": [{ start: 17, startMin: 0, end: 18, endMin: 0 }] // 5pm-6pm blocked
-  };
-  
-  // Hidden ranges - only Badminton hides 5-8 AM
-  const hiddenRanges: Record<string, Array<{ start: number; startMin: number; end: number; endMin: number }>> = {
-    "Shuttle Badminton": [{ start: 5, startMin: 0, end: 8, endMin: 0 }] // 5am-8am hidden (only for Badminton)
-  };
-  
-  // Generate 30-minute interval slots in strict chronological order: 00:00 to 23:30
-  const slotRanges = [
-    { startHour: 0, endHour: 23 },
-  ];
 
-  for (const range of slotRanges) {
-    for (let hour = range.startHour; hour <= range.endHour; hour++) {
+  const slots = [];
+  const minutesOf = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+
+  // 30-minute slots in time order: 00:00 to 23:30 of the chosen date
+  for (let hour = 0; hour <= 23; hour++) {
     for (let minute = 0; minute < 60; minute += 30) {
       const startDate = setHours(setMinutes(new Date(), minute), hour);
       const startTime = format(startDate, "HH:mm");
       const endTime = format(addMinutes(startDate, 30), "HH:mm");
-      
-      // Skip if this slot should be hidden for this sport
-      const hidden = sport && hiddenRanges[sport] && hiddenRanges[sport].some(range => 
-        (hour > range.start || (hour === range.start && minute >= range.startMin)) &&
-        (hour < range.end || (hour === range.end && minute < range.endMin))
-      );
-      
-      if (hidden) continue;
-      
       const timeString = `${startTime} - ${endTime}`;
-      
-      // Check if this time slot is in the past for today
+
+      // A slot of today is past once it has ended
       let available = true;
       let isPast = false;
       if (isToday && !allowPastBooking) {
-        // Don't mark next-day early slots as past (they belong to tomorrow)
-        const isNextDaySlot = hour < 5;
-        if (!isNextDaySlot) {
-          // Mark slots that have already passed (with 30 min buffer for booking)
-          isPast = !(hour > currentHour || (hour === currentHour && (minute + 30) > currentMinute));
-          available = !isPast;
-        }
+        isPast = !(hour > currentHour || (hour === currentHour && (minute + 30) > currentMinute));
+        available = !isPast;
       }
-      
-      // Check if slot is in blocked range for this sport
-      const isBlocked = sport && blockedRanges[sport] && blockedRanges[sport].some(range =>
-        (hour > range.start || (hour === range.start && minute >= range.startMin)) &&
-        (hour < range.end || (hour === range.end && minute < range.endMin))
-      );
-      
-      // If blocked, mark as unavailable
-      if (isBlocked) {
+
+      // Hours kept for coaching and members
+      const mins = hour * 60 + minute;
+      if (!allowPastBooking && blocked.some((r) => mins >= minutesOf(r.start) && mins < minutesOf(r.end))) {
         available = false;
       }
-      
+
       slots.push({
         time: timeString,
         available, // Will be further updated based on API response
         isPast, // Track if slot is in the past
       });
-    }
     }
   }
   return slots;
@@ -346,7 +321,7 @@ export default function BookSlot() {
   const [selectedCourt, setSelectedCourt] = useState<string>(""); // Court selection for Shuttle Badminton
   // Badminton: slots picked on the courts that are not currently shown, so S1 + S2 + S3 can go in one booking
   const [courtSlots, setCourtSlots] = useState<Record<string, CourtPick>>({});
-  const [timeSlots, setTimeSlots] = useState<Array<{time: string; available: boolean; hours?: number; isPast?: boolean}>>(generateTimeSlots(false, null, "", false));
+  const [timeSlots, setTimeSlots] = useState<Array<{time: string; available: boolean; hours?: number; isPast?: boolean}>>(generateTimeSlots(false, null, [], false));
   const [bookedSlots, setBookedSlots] = useState<string[]>([]);
   const [overlapBookedSlots, setOverlapBookedSlots] = useState<string[]>([]);
   const [registeredSlots, setRegisteredSlots] = useState<string[]>([]);
@@ -539,9 +514,6 @@ export default function BookSlot() {
   // Booking rules shown before the customer proceeds (admins may override)
   const ruleError = useMemo(() => {
     if (isAdminUser || !selectedSport || !pricingDate || pricingSlots.length === 0) return null;
-    if ((selectedSport === "Cricket" || selectedSport === "Football") && pricingSlots.length < 2) {
-      return `Minimum 1 hour (2 slots) required for ${selectedSport}`;
-    }
     return bookingRuleError(settings, {
       sport: selectedSport,
       date: format(pricingDate, 'yyyy-MM-dd'),
@@ -556,6 +528,51 @@ export default function BookSlot() {
     if (baseSlotPrice === null) return null;
     return baseSlotPrice + ballCount * BALL_PRICE;
   }, [baseSlotPrice, ballCount, editableAmount]);
+
+  // ----- start + length picker -----
+  // The booking day runs from 5 AM on the chosen date to 5 AM the next morning. The picker's run
+  // is kept in the same two lists the rest of the page uses: slots of the date, and slots after
+  // midnight (the next day), so pricing, the court lines and the submit code stay as they were.
+  const isEventSport = selectedSport === "Functions and Events";
+  const [showAllSlots, setShowAllSlots] = useState(false); // owner only: the every-slot grid
+  const useGrid = isEventSport || (isAdminUser && showAllSlots);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNowTick(Date.now()), 60_000); // past times fall away as the day goes on
+    return () => clearInterval(t);
+  }, []);
+  const dateYmd = validSelectedDate ? format(validSelectedDate, 'yyyy-MM-dd') : '';
+  const nextDayDate = useMemo(() => {
+    if (!validSelectedDate) return null;
+    const d = new Date(validSelectedDate);
+    d.setDate(d.getDate() + 1);
+    return d;
+  }, [validSelectedDate]);
+  const timeline = useMemo(
+    () => buildTimeline({
+      bookedSame: bookedSlots,
+      bookedNext: overlapBookedSlots,
+      blocked: selectedCourtPrice?.blocked,
+      pastCount: dateYmd ? pastSlotCount(dateYmd, new Date(nowTick)) : 0,
+      owner: isAdminUser,
+    }),
+    [bookedSlots, overlapBookedSlots, selectedCourtPrice, dateYmd, nowTick, isAdminUser]
+  );
+  // weekday turf blocks follow the day the booking starts on (after midnight that is the next date)
+  const ruleAt = (pos: number) =>
+    durationRule(settings, selectedSport, isNextDay(pos) && nextDayDate ? format(nextDayDate, 'yyyy-MM-dd') : dateYmd);
+  const pickedRun = useMemo(() => runOf(selectedTimeSlots, selectedNextDayTimeSlots), [selectedTimeSlots, selectedNextDayTimeSlots]);
+  const setPickedRun = (run: { start: number; count: number } | null) => {
+    const { same, next } = run ? expandRun(run.start, run.count) : { same: [], next: [] };
+    setSelectedTimeSlots(same);
+    setSelectedNextDayTimeSlots(next);
+  };
+  // Customers pick from today's booking day onwards (India time; until 5 AM that is still last night's)
+  const minBookingDate = useMemo(() => {
+    const [y, m, d] = currentBookingDay(new Date(nowTick)).split('-').map(Number);
+    return new Date(y, m - 1, d);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [Math.floor(nowTick / 3_600_000)]);
 
   // Authentication check - Optional for guests
   // Removed redirect so guests can book without login
@@ -791,7 +808,7 @@ export default function BookSlot() {
               
               // Update time slots availability for specific court with past time filtering
               // Since we're in Shuttle Badminton block, isEvent is always false
-              const updatedSlots = generateTimeSlots(false, selectedDate, selectedSport, isAdminUser).map(slot => ({
+              const updatedSlots = generateTimeSlots(false, selectedDate, getCourt(settings, selectedSport)?.blocked, isAdminUser).map(slot => ({
                 ...slot,
                 available: slot.available && !courtSpecificSlots.includes(slot.time)
               }));
@@ -802,7 +819,7 @@ export default function BookSlot() {
               setOverlapBookedSlots(data.nextDayEarlyBookedSlots || []);
               setRegisteredSlots(data.registeredSlots || []);
               const isEvent = selectedSport === "Functions and Events";
-              const updatedSlots = generateTimeSlots(isEvent, selectedDate, selectedSport, isAdminUser).map(slot => ({
+              const updatedSlots = generateTimeSlots(isEvent, selectedDate, getCourt(settings, selectedSport)?.blocked, isAdminUser).map(slot => ({
                 ...slot,
                 available: slot.available && !(data.bookedSlots || []).includes(slot.time)
               }));
@@ -834,7 +851,7 @@ export default function BookSlot() {
     
     if (selectedSport) {
       const isEvent = selectedSport === "Functions and Events";
-      setTimeSlots(generateTimeSlots(isEvent, selectedDate, selectedSport, isAdminUser));
+      setTimeSlots(generateTimeSlots(isEvent, selectedDate, getCourt(settings, selectedSport)?.blocked, isAdminUser));
     }
   }, [selectedSport, selectedDate, isAdminUser]);
 
@@ -1202,7 +1219,7 @@ export default function BookSlot() {
                         label="Select Date"
                         value={selectedDate}
                         onChange={(newValue) => setSelectedDate(newValue)}
-                        minDate={isAdminUser ? undefined : new Date()}
+                        minDate={isAdminUser ? undefined : minBookingDate}
                         format="dd/MM/yyyy"
                         sx={{ width: "100%" }}
                       />
@@ -1224,7 +1241,7 @@ export default function BookSlot() {
                         }}
                       >
                         <Typography variant="body2">
-                          Three shuttle courts (S1, S2, S3). Pick slots on one court, then tap another court to add its slots — all courts go in one booking with one payment.
+                          Three shuttle courts (S1, S2, S3). Pick a time on one court, then tap another court to add its time — all courts go in one booking with one payment.
                         </Typography>
                       </Alert>
                       <Grid container spacing={2}>
@@ -1272,8 +1289,27 @@ export default function BookSlot() {
                     <>
                       <Box sx={{ mt: 3 }}>
                         <Typography variant="h5" gutterBottom sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 3 }}>
-                          {selectedSport === "Functions and Events" ? "🎉 Available Sessions" : "⏰ Selected Day Slots (00:00 - 23:30)"}
+                          {isEventSport ? "🎉 Available Sessions" : useGrid ? "⏰ All slots (00:00 - 23:30)" : "⏰ Pick your time"}
                         </Typography>
+                        {isAdminUser && !isEventSport && (
+                          <FormControlLabel
+                            sx={{ mb: 1.5 }}
+                            control={
+                              <Switch
+                                size="small"
+                                checked={showAllSlots}
+                                onChange={(e) => {
+                                  // the two views pick differently, so start clean
+                                  setSelectedTimeSlots([]);
+                                  setSelectedNextDayTimeSlots([]);
+                                  setCourtSlots({});
+                                  setShowAllSlots(e.target.checked);
+                                }}
+                              />
+                            }
+                            label={<Typography variant="body2">Show all slots (pick any, even with gaps)</Typography>}
+                          />
+                        )}
                         
                         {selectedSport === "Functions and Events" && (
                           <Alert 
@@ -1290,6 +1326,19 @@ export default function BookSlot() {
                           </Alert>
                         )}
                         
+                        {!useGrid && validSelectedDate && nextDayDate ? (
+                          <Box sx={{ mb: 3 }}>
+                            <SlotPicker
+                              slots={timeline}
+                              ruleAt={ruleAt}
+                              value={pickedRun}
+                              onChange={setPickedRun}
+                              dayLabel={format(validSelectedDate, "EEE d MMM")}
+                              nextDayLabel={format(nextDayDate, "EEE d MMM")}
+                            />
+                          </Box>
+                        ) : (
+                        <>
                         {(() => {
                           const sameDaySlots = selectedSport === "Functions and Events"
                             ? timeSlots
@@ -1476,6 +1525,8 @@ export default function BookSlot() {
                             <Typography variant="caption" color="text.secondary" fontSize="0.7rem">Booked</Typography>
                           </Box>
                         </Box>
+                        </>
+                        )}
                       </Box>
 
                       {hasSelection && (
@@ -1521,15 +1572,21 @@ export default function BookSlot() {
                             })()}
                             {!isBadminton && (
                               <>
-                                <p><strong>Selected Time{allSelectedSlots.length > 1 ? 's' : ''}:</strong></p>
-                                <ul>
-                                  {bookingBreakdown.primarySlots.map((slot, index) => (
-                                    <li key={index}>{slot}</li>
-                                  ))}
-                                  {bookingBreakdown.secondarySlots.map((slot, index) => (
-                                    <li key={`next-${index}`}>{slot} (Next Day)</li>
-                                  ))}
-                                </ul>
+                                <p><strong>Time:</strong></p>
+                                {isEventSport ? (
+                                  <ul>
+                                    {bookingBreakdown.primarySlots.map((slot, index) => (
+                                      <li key={index}>{slot}</li>
+                                    ))}
+                                  </ul>
+                                ) : (
+                                  <ul>
+                                    <li>{slotRangeText(bookingBreakdown.primarySlots)}</li>
+                                    {bookingBreakdown.secondarySlots.length > 0 && (
+                                      <li>{slotRangeText(bookingBreakdown.secondarySlots)} (next day)</li>
+                                    )}
+                                  </ul>
+                                )}
                               </>
                             )}
                             {selectedSport === "Functions and Events" && (
@@ -1718,9 +1775,9 @@ export default function BookSlot() {
                   return (
                     <>
                       <Typography variant="body2" sx={{ fontWeight: 600 }}>Primary Date: {format(bookingBreakdown.primaryDate!, "dd MMM yyyy")}</Typography>
-                      <Typography variant="body2" color="text.secondary">Primary Slots: {bookingBreakdown.primarySlots.join(', ') || '-'}</Typography>
+                      <Typography variant="body2" color="text.secondary">{slotRangeText(bookingBreakdown.primarySlots) || '-'}</Typography>
                       <Typography variant="body2" sx={{ mt: 0.5, fontWeight: 600 }}>Secondary Date: {format(bookingBreakdown.secondaryDate, "dd MMM yyyy")}</Typography>
-                      <Typography variant="body2" color="text.secondary">Secondary Slots: {bookingBreakdown.secondarySlots.join(', ') || '-'}</Typography>
+                      <Typography variant="body2" color="text.secondary">{slotRangeText(bookingBreakdown.secondarySlots) || '-'}</Typography>
                     </>
                   );
                 }
@@ -1729,7 +1786,7 @@ export default function BookSlot() {
                   ? <Typography variant="body2">Date: {format(bookingBreakdown.primaryDate, "dd MMM yyyy")}</Typography>
                   : null;
               })()}
-              {!isBadminton && <Typography variant="body2">Time: {allSelectedSlots.join(", ")}</Typography>}
+              {!isBadminton && <Typography variant="body2">Time: {isEventSport ? allSelectedSlots.join(", ") : [slotRangeText(bookingBreakdown.primarySlots), bookingBreakdown.secondarySlots.length ? `${slotRangeText(bookingBreakdown.secondarySlots)} (next day)` : ""].filter(Boolean).join(", ")}</Typography>}
               {selectedSport === "Functions and Events" && (
                 <>
                   <Typography variant="body2">Event Type: {customerInfo.eventType}</Typography>

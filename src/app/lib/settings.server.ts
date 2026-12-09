@@ -60,6 +60,14 @@ export function validateSettings(s: SiteSettings, opts: { allowNoCourts?: boolea
     if (c.perPerson && !(Number(c.minPeople) >= 1 && Number(c.maxPeople || 50) >= Number(c.minPeople))) {
       errors.push(`${c.sport}: check the minimum/maximum people`);
     }
+    // hours kept for coaching / members: "HH:mm" on the half-hour, start before end, a short label
+    if (c.blocked !== undefined) {
+      const time = /^(([01]\d|2[0-3]):(00|30)|24:00)$/;
+      const ok = Array.isArray(c.blocked) && c.blocked.length <= 8 && c.blocked.every((b) =>
+        time.test(b?.start || "") && time.test(b?.end || "") && b.start < b.end && typeof b.label === "string" && b.label.trim().length > 0 && b.label.length <= 30
+      );
+      if (!ok) errors.push(`${c.sport}: check the hours that can't be booked (a name, and a start before the end)`);
+    }
   });
 
   if (!Array.isArray(s.holidays) || s.holidays.some((h) => !/^\d{4}-\d{2}-\d{2}$/.test(h?.date || "") || !String(h?.name || "").trim())) {

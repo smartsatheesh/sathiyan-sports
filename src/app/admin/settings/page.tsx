@@ -12,6 +12,7 @@ import {
   Container,
   FormControlLabel,
   Grid,
+  IconButton,
   InputAdornment,
   Paper,
   Snackbar,
@@ -20,7 +21,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { Save } from "@mui/icons-material";
+import { Add, DeleteOutline, Save } from "@mui/icons-material";
 import QRCode from "react-qr-code";
 import {
   DEFAULT_SETTINGS,
@@ -32,6 +33,23 @@ import { buildUpiUrl } from "@/app/lib/upi";
 import { invalidateSiteSettings } from "@/app/hooks/useSiteSettings";
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+// Half-hour clock times for the blocked-hours editor: "17:30" shown as "5:30 PM"; an end may be midnight
+const HALF_HOURS = Array.from({ length: 48 }, (_, i) => `${String(Math.floor(i / 2)).padStart(2, "0")}:${i % 2 ? "30" : "00"}`);
+const clockLabel = (t: string) => {
+  if (t === "24:00") return "12:00 AM (midnight)";
+  const h = Number(t.slice(0, 2));
+  return `${h % 12 === 0 ? 12 : h % 12}:${t.slice(3)} ${h < 12 ? "AM" : "PM"}`;
+};
+function TimeField({ label, value, end, onChange }: { label: string; value: string; end?: boolean; onChange: (v: string) => void }) {
+  return (
+    <TextField select size="small" label={label} value={value} onChange={(e) => onChange(e.target.value)} SelectProps={{ native: true }} sx={{ flex: 1, minWidth: 0 }} inputProps={{ "aria-label": label }}>
+      {(end ? [...HALF_HOURS.slice(1), "24:00"] : HALF_HOURS).map((t) => (
+        <option key={t} value={t}>{clockLabel(t)}</option>
+      ))}
+    </TextField>
+  );
+}
 function MoneyField({ label, value, onChange }: { label: string; value: number; onChange: (n: number) => void }) {
   return (
     <TextField
@@ -236,6 +254,29 @@ export default function AdminSettingsPage() {
                           onChange={(e) => update((d) => { d.courts[i].maxPeople = Number(e.target.value); })} inputProps={{ min: 1 }} />
                       </Grid>
                     </>
+                  )}
+                  {!c.perHour && (
+                    <Grid item xs={12} data-testid={`blocked-${c.sport}`}>
+                      <Typography variant="body2" fontWeight={600}>Hours customers can&apos;t book</Typography>
+                      <Typography variant="caption" color="text.secondary" component="div">
+                        Coaching and members&apos; batches, every day. They are shown on the booking page and refused by the chatbot; you can still book them yourself.
+                      </Typography>
+                      {(c.blocked || []).map((b, j) => (
+                        <Stack key={j} direction="row" alignItems="center" sx={{ mt: 1.25, flexWrap: "wrap", gap: 1 }}>
+                          <TextField size="small" label="Kept for" value={b.label} sx={{ flex: { xs: "1 1 100%", sm: 1.3 }, minWidth: 0 }} inputProps={{ maxLength: 30 }}
+                            onChange={(e) => update((d) => { d.courts[i].blocked![j].label = e.target.value; })} />
+                          <TimeField label="From" value={b.start} onChange={(v) => update((d) => { d.courts[i].blocked![j].start = v; })} />
+                          <TimeField label="To" value={b.end} end onChange={(v) => update((d) => { d.courts[i].blocked![j].end = v; })} />
+                          <IconButton size="small" aria-label="Remove these hours" onClick={() => update((d) => { d.courts[i].blocked!.splice(j, 1); })}>
+                            <DeleteOutline fontSize="small" />
+                          </IconButton>
+                        </Stack>
+                      ))}
+                      <Button size="small" startIcon={<Add />} sx={{ mt: 0.75 }}
+                        onClick={() => update((d) => { (d.courts[i].blocked ||= []).push({ label: "Coaching", start: "17:00", end: "18:00" }); })}>
+                        Add hours
+                      </Button>
+                    </Grid>
                   )}
                   <Grid item xs={12}>
                     <TextField size="small" fullWidth label="Note shown with the price (optional)" placeholder="e.g. per court, up to 4 players"

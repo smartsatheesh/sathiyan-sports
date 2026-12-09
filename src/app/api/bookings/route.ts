@@ -112,6 +112,7 @@ export async function GET(req: NextRequest) {
     }
 
     const overlapNextDayBookings = await (Booking.find as any)(overlapNextDayQuery).select("timeSlots date court");
+    const runsIntoNextDay = (booking: any) => Boolean(booking.nextDayDate && booking.nextDayDate >= nextDayStart && booking.nextDayDate <= nextDayEnd);
 
     // Fetch registered slots for monthly/quarterly/half yearly/yearly verified users
     let registeredSlots: string[] = [];
@@ -232,6 +233,13 @@ export async function GET(req: NextRequest) {
           );
         }
       });
+      // a booking on this date that runs past midnight also holds the next morning's slots
+      bookings.forEach((booking: any) => {
+        const bookingCourt = booking.court || 'S1';
+        if (nextDayCourtBookings[bookingCourt] && runsIntoNextDay(booking)) {
+          nextDayCourtBookings[bookingCourt].push(...expandStoredSlots(booking.nextDayTimeSlots || []).filter(isEarlyMorningSlot));
+        }
+      });
 
       // Remove duplicates for each court
       Object.keys(courtBookings).forEach(courtKey => {
@@ -267,9 +275,11 @@ export async function GET(req: NextRequest) {
       return slots;
     });
 
-    const nextDayEarlyBookedSlots = overlapNextDayBookings.flatMap((booking: any) =>
-      expandStoredSlots(booking.timeSlots || []).filter(isEarlyMorningSlot)
-    );
+    const nextDayEarlyBookedSlots = [
+      ...overlapNextDayBookings.flatMap((booking: any) => expandStoredSlots(booking.timeSlots || [])),
+      // a booking on this date that runs past midnight also holds the next morning's slots
+      ...bookings.filter(runsIntoNextDay).flatMap((booking: any) => expandStoredSlots(booking.nextDayTimeSlots || [])),
+    ].filter(isEarlyMorningSlot);
     
     return NextResponse.json({
       success: true,

@@ -173,6 +173,11 @@ function priceLines(settings: SiteSettings): string {
     .join(', ');
   lines.push(`- Courts are booked in 30-minute slots; a slot costs half the hourly price.`);
   lines.push(`- Weekday cricket/football turf is sold in 2-hour blocks (pay for 1 hour, get 1 hour free), so weekday turf bookings must be 2, 4 or 6 hours. Weekend and holiday turf can be booked by the hour.`);
+  const kept = settings.courts
+    .filter((c) => c.active && c.blocked?.length)
+    .map((c) => `${c.sport} ${c.blocked!.map((b) => `${b.start}-${b.end} (${b.label.toLowerCase()})`).join(' and ')}`);
+  if (kept.length) lines.push(`- These hours are kept every day and can't be booked: ${kept.join('; ')}. Offer the customer another time.`);
+  lines.push(`- Cricket and football turf bookings are at least 1 hour.`);
   if (upcoming) lines.push(`- Upcoming holidays charged at the weekend price: ${upcoming}.`);
   lines.push(`- Monthly coaching and membership (separate from court booking prices), per person: ${settings.membership.programs
     .map((p) => {

@@ -28,7 +28,29 @@ export interface CourtPrice {
   maxPeople?: number;
   /** Short note shown with the price, e.g. "per court, up to 4 players" */
   note?: string;
+  /** Hours kept for coaching or members' batches: customers can't book them (the owner can) */
+  blocked?: BlockedHours[];
 }
+
+/** A daily time range, "HH:mm" on the hour or half-hour, `start` before `end` ("24:00" = midnight). */
+export interface BlockedHours {
+  start: string;
+  end: string;
+  label: string; // what it is kept for: "Coaching", "Members' batches"
+}
+
+// What the booking page used to hard-code: coaching on the turf and the courts, and the
+// members' morning batches on the badminton courts. Editable per sport in Settings.
+const DEFAULT_BLOCKED: Record<string, BlockedHours[]> = {
+  "Shuttle Badminton": [
+    { start: "05:00", end: "08:00", label: "Members' batches" },
+    { start: "17:00", end: "19:00", label: "Coaching" },
+  ],
+  Cricket: [{ start: "17:00", end: "18:00", label: "Coaching" }],
+  Football: [{ start: "17:00", end: "18:00", label: "Coaching" }],
+};
+/** Turf sports are booked for at least an hour. */
+export const ONE_HOUR_MINIMUM = ["Cricket", "Football"];
 
 /** A monthly coaching programme (separate from court booking prices). */
 export interface CoachingProgram {
@@ -94,8 +116,10 @@ export const SLOT_HOURS = 0.5;
  * v9: money-in categories for fees and bookings are derived from the registration and /bookslot
  *     options (lib/categories.ts), so the saved list only holds "other" money; "Sathiyan" and
  *     "Staff" join the people who pay / receive.
+ * v10: hours kept for coaching and members' batches are a setting per sport (`blocked`) instead
+ *     of being hard-coded in the booking page; saved courts get the old hours.
  */
-export const PRICING_VERSION = 9;
+export const PRICING_VERSION = 10;
 
 const FITNESS_NAME = "Yoga / Taekwondo / Fitness / Karate / Silambam / Academic Tuition";
 // Earlier default names of that programme, renamed on load unless the owner customised it
@@ -160,9 +184,9 @@ const DEFAULT_PEOPLE = ["Satheesh", "Sasi", "Maha", "Anu", "Sathiyan", "Staff"];
 export const DEFAULT_SETTINGS: SiteSettings = {
   pricingVersion: PRICING_VERSION,
   courts: [
-    { sport: "Cricket", weekday: 500, weekend: 800, perHour: false, active: true, weekdayBlockHours: 2 },
-    { sport: "Football", weekday: 500, weekend: 800, perHour: false, active: true, weekdayBlockHours: 2 },
-    { sport: "Shuttle Badminton", weekday: 300, weekend: 300, perHour: false, active: true, note: "per court, up to 4 players" },
+    { sport: "Cricket", weekday: 500, weekend: 800, perHour: false, active: true, weekdayBlockHours: 2, blocked: DEFAULT_BLOCKED.Cricket },
+    { sport: "Football", weekday: 500, weekend: 800, perHour: false, active: true, weekdayBlockHours: 2, blocked: DEFAULT_BLOCKED.Football },
+    { sport: "Shuttle Badminton", weekday: 300, weekend: 300, perHour: false, active: true, note: "per court, up to 4 players", blocked: DEFAULT_BLOCKED["Shuttle Badminton"] },
     { sport: "Cricket Nets", weekday: 50, weekend: 50, perHour: false, active: true, perPerson: true, minPeople: 2, maxPeople: 12 },
     { sport: "Functions and Events", weekday: 2000, weekend: 2500, perHour: true, active: true },
     { sport: "Body Zorb", weekday: 2000, weekend: 2000, perHour: false, active: true },
@@ -226,7 +250,10 @@ export function withDefaults(stored: Partial<SiteSettings> | null | undefined): 
     ...DEFAULT_SETTINGS,
     ...s,
     pricingVersion: PRICING_VERSION,
-    courts: current && s.courts?.length ? s.courts : DEFAULT_SETTINGS.courts,
+    // v10: courts saved before blocked hours were a setting get the hours the booking page had
+    courts: (current && s.courts?.length ? s.courts : DEFAULT_SETTINGS.courts).map((c) =>
+      version < 10 && c.blocked === undefined ? { ...c, blocked: DEFAULT_BLOCKED[c.sport] || [] } : c
+    ),
     extras: s.extras ?? DEFAULT_SETTINGS.extras,
     weekendDays: s.weekendDays ?? DEFAULT_SETTINGS.weekendDays,
     holidays: current && Array.isArray(s.holidays) ? s.holidays : DEFAULT_SETTINGS.holidays,
@@ -306,17 +333,41 @@ export function bookingPeople(court: CourtPrice, people?: number) {
   return Math.min(max, Math.max(min, Math.floor(Number(people) || min)));
 }
 
-/** A customer-facing reason the selection can't be booked as-is, or null. */
+/** The blocked hours a slot ("17:30 - 18:00") starts in, if any. */
+export function blockedFor(court: CourtPrice | undefined, slot: string): BlockedHours | undefined {
+  const start = court?.blocked?.length ? slotStartHour(slot) : null;
+  if (start === null) return undefined;
+  const mins = Math.round(start * 60);
+  const at = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  return court!.blocked!.find((b) => mins >= at(b.start) && mins < at(b.end));
+}
+const clock12 = (t: string) => {
+  const h = Number(t.slice(0, 2)) % 24;
+  return `${h % 12 === 0 ? 12 : h % 12}:${t.slice(3, 5)} ${h < 12 ? "AM" : "PM"}`;
+};
+
+/**
+ * A customer-facing reason the selection can't be booked as-is, or null. Shared by the booking
+ * page, the booking API and (through it) the chatbot; the owner's bookings skip it.
+ */
 export function bookingRuleError(settings: SiteSettings, input: BookingPriceInput): string | null {
   const court = getCourt(settings, input.sport);
   if (!court) return "This sport is not available for booking";
   const weekend = isWeekendDate(settings, input.date);
   const block = court.weekdayBlockHours || 0;
+  const hours = bookingHours(court, input.slots);
   if (!weekend && block > 0) {
-    const hours = bookingHours(court, input.slots);
     if (hours % block !== 0) {
       return `On weekdays ${input.sport.toLowerCase()} is booked in ${block}-hour blocks (pay 1 hour, get 1 hour free). Please choose ${block}, ${block * 2} or ${block * 3} hours.`;
     }
+  }
+  if (!court.perHour && ONE_HOUR_MINIMUM.includes(input.sport) && hours < 1) {
+    return `Minimum 1 hour (2 slots) required for ${input.sport}`;
+  }
+  // hours kept for coaching and members' batches
+  const kept = input.slots.map((slot) => blockedFor(court, slot)).find(Boolean);
+  if (kept) {
+    return `${input.sport} can't be booked between ${clock12(kept.start)} and ${clock12(kept.end)} (${kept.label.toLowerCase()}). Please choose another time.`;
   }
   if (court.perPerson && input.people !== undefined && Number(input.people) < (court.minPeople || 1)) {
     return `Minimum ${court.minPeople} people for ${input.sport.toLowerCase()}`;
