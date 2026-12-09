@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Alert,
   Box,
@@ -155,6 +155,18 @@ export default function AdminSettingsPage() {
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const [dirty, setDirty] = useState(false);
+  // The save bar floats over the page and gets taller when it shows a save error, so the page
+  // keeps the bar's real height free underneath: the last setting is never hidden behind it.
+  const barRef = useRef<HTMLDivElement>(null);
+  const [barHeight, setBarHeight] = useState(72);
+
+  useEffect(() => {
+    const bar = barRef.current;
+    if (!bar || typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(() => setBarHeight(bar.offsetHeight));
+    watch.observe(bar);
+    return () => watch.disconnect();
+  }, [loading]);
 
   useEffect(() => {
     fetch("/api/admin/settings")
@@ -200,7 +212,7 @@ export default function AdminSettingsPage() {
   }
 
   return (
-    <Container maxWidth="md" sx={{ py: { xs: 2, md: 4 }, pb: 12 }}>
+    <Container maxWidth="md" sx={{ pt: { xs: 2, md: 4 } }} style={{ paddingBottom: barHeight + 24 }}>
       <Typography variant="h5" fontWeight={800}>Prices & settings</Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
         Changes apply to the website, booking chatbot and new registrations within a minute. Existing members keep their current amount until renewal.
@@ -416,6 +428,7 @@ export default function AdminSettingsPage() {
 
       {/* Sticky save bar, thumb-reachable on phones */}
       <Paper
+        ref={barRef}
         elevation={8}
         sx={{
           position: "fixed",

@@ -111,8 +111,9 @@ export default function AdminInventoryPage() {
     }
   };
 
+  // pt, not py: a responsive py would cancel the bottom room that keeps the last product (and its + stock button) clear of Add product
   return (
-    <Container maxWidth="lg" sx={{ py: { xs: 2, md: 4 }, pb: 12 }}>
+    <Container maxWidth="lg" sx={{ pt: { xs: 2, md: 4 }, pb: "calc(96px + env(safe-area-inset-bottom, 0px))" }}>
       <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
         <Typography variant="h5" fontWeight={800}>Inventory</Typography>
         <Button component={Link} href="/shop" target="_blank" size="small" endIcon={<OpenInNew />}>View shop</Button>

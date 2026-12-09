@@ -121,8 +121,9 @@ export default function ShopPage() {
     `Please confirm availability. Thank you!`;
   const orderUrl = `https://wa.me/${waNumber(settings.whatsappNumber)}?text=${encodeURIComponent(orderText)}`;
 
+  // pt, not py: a responsive py would cancel the bottom room that keeps the last product's Add button clear of the View order bar
   return (
-    <Container maxWidth="lg" sx={{ py: { xs: 3, md: 5 }, pb: 14 }}>
+    <Container maxWidth="lg" sx={{ pt: { xs: 3, md: 5 }, pb: "calc(112px + env(safe-area-inset-bottom, 0px))" }}>
       <Box sx={{ mb: 3 }}>
         <Typography variant="h4" fontWeight={900}>Shop</Typography>
         <Typography color="text.secondary">
