@@ -7,47 +7,40 @@ import Providers from "./providers";
 import Navbar from "./components/Navbar";
 import ChatbotWidget from "./components/ChatbotWidget";
 import { getTenant } from "./lib/tenant.server";
+import { SITE_URL } from "./lib/site";
 
 export const dynamic = "force-dynamic"; // the tenant comes from the request host
 
-// Sathiyan's own metadata; a partner club's site gets its name and logo instead
+// Sathiyan's own metadata; a partner club's site gets its name and logo instead.
+// The icons and the link-preview image are all cut from the current logo (public/sathiyanlogo.png):
+// icon.png / apple-icon.png / app/favicon.ico (the emblem) and og-logo.jpg (1200×630, what WhatsApp
+// shows beside a shared link such as a fee reminder's pay link). Regenerate them together when
+// the logo changes.
+const SITE_DESCRIPTION = "Sathiyan Multi-Sport Club: badminton, football and cricket coaching, memberships and court booking.";
 const sathiyanMetadata: Metadata = {
+  metadataBase: new URL(SITE_URL),
   title: "Sathiyan Sports",
-  description: "Multi-sport training and coaching platform inspired by legendary coaching excellence",
+  description: SITE_DESCRIPTION,
   icons: {
-    icon: [
-      {
-        url: "/sathiyanlogo.png",
-        sizes: "any",
-        type: "image/png",
-      },
-      {
-        url: "/icon.png", 
-        sizes: "any",
-        type: "image/png",
-      }
-    ],
-    shortcut: [
-      {
-        url: "/sathiyanlogo.png",
-        type: "image/png",
-      }
-    ],
-    apple: [
-      {
-        url: "/apple-icon.png",
-        sizes: "180x180",
-        type: "image/png",
-      }
-    ],
+    icon: [{ url: "/icon.png", sizes: "512x512", type: "image/png" }],
+    shortcut: [{ url: "/icon.png", type: "image/png" }],
+    apple: [{ url: "/apple-icon.png", sizes: "180x180", type: "image/png" }],
   },
+  openGraph: {
+    title: "Sathiyan Sports",
+    description: SITE_DESCRIPTION,
+    siteName: "Sathiyan Sports",
+    type: "website",
+    images: [{ url: "/og-logo.jpg", width: 1200, height: 630, alt: "Sathiyan Multi-Sport Club" }],
+  },
+  twitter: { card: "summary_large_image", title: "Sathiyan Sports", description: SITE_DESCRIPTION, images: ["/og-logo.jpg"] },
   manifest: "/manifest.json",
 };
 
 export async function generateMetadata(): Promise<Metadata> {
   const tenant = await getTenant();
   if (tenant.isDefault) return sathiyanMetadata;
-  const icon = tenant.logoUrl || "/icon.png";
+  const icon = tenant.logoUrl || "/club-logo.svg";
   return {
     title: { default: tenant.name, template: `%s · ${tenant.name}` },
     description: tenant.tagline || `${tenant.name}${tenant.city ? `, ${tenant.city}` : ""}: coaching programmes, memberships and easy UPI fee payments.`,
@@ -61,7 +54,7 @@ export default async function RootLayout({
   children: React.ReactNode;
 }) {
   const tenant = await getTenant();
-  const favicon = tenant.isDefault ? "/sathiyanlogo.png" : tenant.logoUrl || "/icon.png";
+  const favicon = tenant.isDefault ? "/icon.png" : tenant.logoUrl || "/club-logo.svg";
   return (
     <html lang="en">
       <head>

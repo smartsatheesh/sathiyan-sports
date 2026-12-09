@@ -17,6 +17,7 @@ import {
   Grid,
   IconButton,
   InputAdornment,
+  MenuItem,
   Paper,
   Stack,
   Table,
@@ -33,7 +34,22 @@ import {
   useTheme,
 } from "@mui/material";
 import { Add, ChevronLeft, ChevronRight, DeleteOutline, Download, Search } from "@mui/icons-material";
+import { useSession } from "next-auth/react";
 import { useSiteSettings } from "@/app/hooks/useSiteSettings";
+import { CHAMP_TYPES } from "@/app/lib/pricing";
+import {
+  BOOKING_SPORTS,
+  bookingCategory,
+  champTypeLabel,
+  defaultReceiver,
+  incomeKind,
+  IncomeKind,
+  LEGACY_INCOME_CATEGORIES,
+  memberCategory,
+  parseBookingCategory,
+  parseMemberCategory,
+  REGISTRATION_SPORTS,
+} from "@/app/lib/categories";
 
 type EntryType = "expense" | "income";
 
@@ -54,10 +70,20 @@ interface Breakdown {
   total: number;
 }
 
-// One money-in source: what the app counted (fees, bookings, tournament entries) and what was entered here
+// One money-in source under its app-wide category name ("Football · Kids", "Football booking",
+// "Reserve money"): what the app counted (fees, bookings, tournament entries) and what was entered here
 interface IncomeSource {
   name: string;
+  kind: IncomeKind;
   app: number;
+  entered: number;
+  total: number;
+}
+
+// Who received money in: member fees they took and money-in entries they received
+interface IncomeReceiver {
+  name: string;
+  fees: number;
   entered: number;
   total: number;
 }
@@ -69,7 +95,7 @@ interface Summary {
   byCategory: Breakdown[];
   byPerson: Breakdown[];
   byMethod: Breakdown[];
-  income: { fees: number; bookings: number; tournaments: number; other: number; byCategory: Breakdown[]; sources: IncomeSource[]; total: number };
+  income: { fees: number; bookings: number; tournaments: number; other: number; byCategory: Breakdown[]; sources: IncomeSource[]; byReceiver: IncomeReceiver[]; total: number };
   net: number;
   reserve: { tracked: boolean; opening: number | null; closing: number | null; openingBalance: number; openingMonth: string };
 }
@@ -155,61 +181,166 @@ function BreakdownBars({ title, rows, total, color = "primary.main" }: { title: 
   );
 }
 
-// Money in by source: what the app recorded (member fees by programme, court bookings by sport,
-// tournament entries) beside the money-in entries typed under the same category, so cash in hand
-// can be tallied line by line.
+const KIND_TITLES: Record<IncomeKind, string> = { membership: "Membership fees", booking: "Bookings", other: "Other money" };
+const numCell = { textAlign: "right" as const, whiteSpace: "nowrap" as const };
+const tallyTableSx = { "& td, & th": { px: 0.75, py: 0.6, "&:first-of-type": { pl: 0 }, "&:last-of-type": { pr: 0 } } };
+const dashOr = (n: number) => (n ? rupees(n) : "–");
+
+// Money in by source, under the same names as the registration form (sport · champion type) and
+// the booking page (sport booking): what the app recorded beside the money-in entries typed
+// under that category, so cash in hand can be tallied line by line.
 function IncomeSources({ rows, total }: { rows: IncomeSource[]; total: number }) {
-  const num = { textAlign: "right" as const, whiteSpace: "nowrap" as const };
   const app = rows.reduce((s, r) => s + r.app, 0);
   const entered = rows.reduce((s, r) => s + r.entered, 0);
+  const kinds = (["membership", "booking", "other"] as IncomeKind[]).filter((k) => rows.some((r) => r.kind === k));
   return (
     <Paper variant="outlined" sx={{ p: { xs: 1.5, sm: 2 } }} data-testid="income-sources">
       <Typography variant="subtitle2" sx={{ mb: 1 }}>Money in by source</Typography>
       {rows.length === 0 ? (
         <Typography variant="body2" color="text.secondary">Nothing yet</Typography>
       ) : (
-        <Table size="small" sx={{ "& td, & th": { px: 0.75, py: 0.6, "&:first-of-type": { pl: 0 }, "&:last-of-type": { pr: 0 } } }}>
+        <Table size="small" sx={tallyTableSx}>
           <TableHead>
             <TableRow>
               <TableCell>Source</TableCell>
-              <TableCell sx={num}>In the app</TableCell>
-              <TableCell sx={num}>Entered here</TableCell>
-              <TableCell sx={num}>Total</TableCell>
+              <TableCell sx={numCell}>In the app</TableCell>
+              <TableCell sx={numCell}>Entered here</TableCell>
+              <TableCell sx={numCell}>Total</TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
-            {rows.map((r) => (
-              <TableRow key={r.name}>
-                <TableCell>{r.name}</TableCell>
-                <TableCell sx={{ ...num, color: r.app ? "text.primary" : "text.disabled" }}>{r.app ? rupees(r.app) : "–"}</TableCell>
-                <TableCell sx={{ ...num, color: r.entered ? "text.primary" : "text.disabled" }}>{r.entered ? rupees(r.entered) : "–"}</TableCell>
-                <TableCell sx={{ ...num, fontWeight: 600, color: "success.main" }}>{rupees(r.total)}</TableCell>
-              </TableRow>
-            ))}
+            {kinds.map((k) => {
+              const group = rows.filter((r) => r.kind === k);
+              return (
+                <React.Fragment key={k}>
+                  <TableRow sx={{ "& td": { bgcolor: "action.hover", fontWeight: 700, fontSize: 12 } }}>
+                    <TableCell>{KIND_TITLES[k]}</TableCell>
+                    <TableCell sx={numCell}>{dashOr(group.reduce((s, r) => s + r.app, 0))}</TableCell>
+                    <TableCell sx={numCell}>{dashOr(group.reduce((s, r) => s + r.entered, 0))}</TableCell>
+                    <TableCell sx={numCell}>{rupees(group.reduce((s, r) => s + r.total, 0))}</TableCell>
+                  </TableRow>
+                  {group.map((r) => (
+                    <TableRow key={r.name}>
+                      <TableCell>{r.name}</TableCell>
+                      <TableCell sx={{ ...numCell, color: r.app ? "text.primary" : "text.disabled" }}>{dashOr(r.app)}</TableCell>
+                      <TableCell sx={{ ...numCell, color: r.entered ? "text.primary" : "text.disabled" }}>{dashOr(r.entered)}</TableCell>
+                      <TableCell sx={{ ...numCell, fontWeight: 600, color: "success.main" }}>{rupees(r.total)}</TableCell>
+                    </TableRow>
+                  ))}
+                </React.Fragment>
+              );
+            })}
             <TableRow sx={{ "& td": { borderBottom: 0, fontWeight: 700 } }}>
               <TableCell>Total</TableCell>
-              <TableCell sx={num}>{rupees(app)}</TableCell>
-              <TableCell sx={num}>{rupees(entered)}</TableCell>
-              <TableCell sx={{ ...num, color: "success.main" }}>{rupees(total)}</TableCell>
+              <TableCell sx={numCell}>{rupees(app)}</TableCell>
+              <TableCell sx={numCell}>{rupees(entered)}</TableCell>
+              <TableCell sx={{ ...numCell, color: "success.main" }}>{rupees(total)}</TableCell>
             </TableRow>
           </TableBody>
         </Table>
       )}
       <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>
-        In the app = member fees, court bookings and tournament entries recorded in the app. Entered here = money-in entries added on this page.
+        In the app = member fees (by the member&apos;s sport and champion type), bookings and tournament entries recorded in the app. Entered here = money-in entries added on this page.
       </Typography>
     </Paper>
   );
 }
 
+// Who received the money in: fees taken at the desk plus money-in entries, per person.
+function IncomeReceivers({ rows }: { rows: IncomeReceiver[] }) {
+  return (
+    <Paper variant="outlined" sx={{ p: { xs: 1.5, sm: 2 }, height: "100%" }} data-testid="income-receivers">
+      <Typography variant="subtitle2" sx={{ mb: 1 }}>Money in, by who received it</Typography>
+      {rows.length === 0 ? (
+        <Typography variant="body2" color="text.secondary">Nothing yet</Typography>
+      ) : (
+        <Table size="small" sx={tallyTableSx}>
+          <TableHead>
+            <TableRow>
+              <TableCell>Received by</TableCell>
+              <TableCell sx={numCell}>Member fees</TableCell>
+              <TableCell sx={numCell}>Entered here</TableCell>
+              <TableCell sx={numCell}>Total</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {rows.map((r) => (
+              <TableRow key={r.name} sx={{ "&:last-of-type td": { borderBottom: 0 } }}>
+                <TableCell>{r.name}</TableCell>
+                <TableCell sx={{ ...numCell, color: r.fees ? "text.primary" : "text.disabled" }}>{dashOr(r.fees)}</TableCell>
+                <TableCell sx={{ ...numCell, color: r.entered ? "text.primary" : "text.disabled" }}>{dashOr(r.entered)}</TableCell>
+                <TableCell sx={{ ...numCell, fontWeight: 600 }}>{rupees(r.total)}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+      <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>
+        Bookings and tournament entries paid through the app are not tied to a person.
+      </Typography>
+    </Paper>
+  );
+}
+
+// Money in against money spent on one scale, and what is left.
+function InVsOut({ income, spent }: { income: number; spent: number }) {
+  const max = Math.max(income, spent, 1);
+  const net = income - spent;
+  const rows = [
+    { label: "Money in", value: income, color: "success.main" },
+    { label: "Spent", value: spent, color: "primary.main" },
+  ];
+  return (
+    <Paper variant="outlined" sx={{ p: { xs: 1.5, sm: 2 }, height: "100%" }} data-testid="in-vs-out">
+      <Stack direction="row" justifyContent="space-between" alignItems="baseline" sx={{ mb: 1.5 }}>
+        <Typography variant="subtitle2">Income vs expenses</Typography>
+        <Typography variant="body2" fontWeight={700} color={net >= 0 ? "success.main" : "error.main"}>
+          {net >= 0 ? "Saved" : "Short"} {rupees(Math.abs(net))}
+        </Typography>
+      </Stack>
+      <Stack spacing={1.25}>
+        {rows.map((r) => (
+          <Box key={r.label}>
+            <Stack direction="row" justifyContent="space-between" sx={{ mb: 0.5 }}>
+              <Typography variant="body2">{r.label}</Typography>
+              <Typography variant="body2" fontWeight={600}>{rupees(r.value)}</Typography>
+            </Stack>
+            <Box sx={{ height: 10, bgcolor: "action.hover", borderRadius: "0 4px 4px 0" }}>
+              <Box sx={{ height: "100%", width: `${r.value ? Math.max((r.value / max) * 100, 2) : 0}%`, bgcolor: r.color, borderRadius: "0 4px 4px 0" }} />
+            </Box>
+          </Box>
+        ))}
+      </Stack>
+      <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1.25 }}>
+        {income > 0 ? `${Math.round((spent / income) * 100)}% of the money in was spent` : spent > 0 ? "Nothing came in for these dates" : "Nothing yet"}
+      </Typography>
+    </Paper>
+  );
+}
+
+// "YYYY-MM-DD" in the browser's (IST) calendar
+const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+const rangeLabel = (from: string, to: string) => {
+  const f = (v: string) => new Date(`${v}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+  return from === to ? f(from) : `${f(from)} – ${f(to)}`;
+};
+
 export default function MoneyPage() {
   const theme = useTheme();
   const fullScreen = useMediaQuery(theme.breakpoints.down("sm"));
   const { settings } = useSiteSettings();
+  const { data: session } = useSession();
+  // "Received by" / "Paid by" starts on the signed-in person's own name on the list
+  const me = defaultReceiver(session?.user?.name, settings.expenses.people);
 
-  const [view, setView] = useState<"month" | "year">("month");
+  const [view, setView] = useState<"month" | "year" | "dates">("month");
   const [month, setMonth] = useState(thisMonth());
   const [year, setYear] = useState(Number(thisMonth().slice(0, 4)));
+  // Any dates: from the 1st of this month to today until the owner picks others
+  const [from, setFrom] = useState(`${thisMonth()}-01`);
+  const [to, setTo] = useState(ymd(new Date()));
+  const rangeOk = /^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to) && from <= to;
 
   // Allow deep links like /admin/expenses?month=2025-11
   useEffect(() => {
@@ -228,7 +359,10 @@ export default function MoneyPage() {
     setLoading(true);
     setError("");
     try {
-      const res = await fetch(view === "year" ? `/api/admin/expenses?year=${year}` : `/api/admin/expenses?month=${month}`);
+      if (view === "dates" && !rangeOk) throw new Error("Choose a start date on or before the end date");
+      const res = await fetch(
+        view === "year" ? `/api/admin/expenses?year=${year}` : view === "dates" ? `/api/admin/expenses?from=${from}&to=${to}` : `/api/admin/expenses?month=${month}`
+      );
       const data = await res.json();
       if (!data.success) throw new Error(data.error);
       if (view === "year") {
@@ -242,11 +376,22 @@ export default function MoneyPage() {
     } finally {
       setLoading(false);
     }
-  }, [month, year, view]);
+  }, [month, year, view, from, to, rangeOk]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  const quickRange = (key: "today" | "yesterday" | "week" | "month" | "last30") => {
+    const now = new Date();
+    const today = ymd(now);
+    if (key === "today") { setFrom(today); setTo(today); }
+    if (key === "yesterday") { const y = ymd(addDays(now, -1)); setFrom(y); setTo(y); }
+    // Monday to today
+    if (key === "week") { setFrom(ymd(addDays(now, -((now.getDay() + 6) % 7)))); setTo(today); }
+    if (key === "month") { setFrom(`${thisMonth()}-01`); setTo(today); }
+    if (key === "last30") { setFrom(ymd(addDays(now, -29))); setTo(today); }
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -290,7 +435,7 @@ export default function MoneyPage() {
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
     const a = document.createElement("a");
     a.href = url;
-    a.download = `money-${month}.csv`;
+    a.download = view === "dates" ? `money-${from}-to-${to}.csv` : `money-${month}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -302,14 +447,30 @@ export default function MoneyPage() {
         <Stack direction="row" spacing={1} alignItems="center">
           <ToggleButtonGroup size="small" exclusive value={view} onChange={(_, v) => v && setView(v)}>
             <ToggleButton value="month">Month</ToggleButton>
+            <ToggleButton value="dates">Dates</ToggleButton>
             <ToggleButton value="year">Year</ToggleButton>
           </ToggleButtonGroup>
-          {view === "month" && (
+          {view !== "year" && (
             <Button size="small" startIcon={<Download />} onClick={exportCsv} disabled={entries.length === 0 && !summary?.income.total}>CSV</Button>
           )}
         </Stack>
       </Stack>
 
+      {view === "dates" && (
+        <Paper variant="outlined" sx={{ p: 1.5, mb: 2 }} data-testid="date-range">
+          <Stack direction="row" spacing={1.5}>
+            <TextField label="From" type="date" size="small" fullWidth value={from} onChange={(e) => setFrom(e.target.value)} InputLabelProps={{ shrink: true }} inputProps={{ max: to || undefined, "aria-label": "From" }} />
+            <TextField label="To" type="date" size="small" fullWidth value={to} onChange={(e) => setTo(e.target.value)} InputLabelProps={{ shrink: true }} inputProps={{ min: from || undefined, "aria-label": "To" }} />
+          </Stack>
+          <Stack direction="row" sx={{ flexWrap: "wrap", gap: 0.75, mt: 1.25 }}>
+            {([["today", "Today"], ["yesterday", "Yesterday"], ["week", "This week"], ["month", "This month"], ["last30", "Last 30 days"]] as const).map(([key, label]) => (
+              <Chip key={key} size="small" variant="outlined" label={label} onClick={() => quickRange(key)} />
+            ))}
+          </Stack>
+        </Paper>
+      )}
+
+      {view !== "dates" && (
       <Paper variant="outlined" sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", px: 1, py: 0.5, mb: 2 }}>
         {view === "month" ? (
           <>
@@ -325,10 +486,11 @@ export default function MoneyPage() {
           </>
         )}
       </Paper>
+      )}
 
       {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
 
-      {loading || (view === "month" ? !summary : !yearReport) ? (
+      {loading || (view === "year" ? !yearReport : !summary) ? (
         <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}><CircularProgress /></Box>
       ) : view === "year" && yearReport ? (
         <YearTable
@@ -342,21 +504,23 @@ export default function MoneyPage() {
         <>
           <Grid container spacing={1.5} sx={{ mb: 2 }}>
             <Grid item xs={6} sm={3}>
-              <StatTile label="Money in" value={rupees(summary.income.total)} valueColor="success.main" sub={vsLast(summary.income.total, summary.previousIncome)} />
+              <StatTile label="Money in" value={rupees(summary.income.total)} valueColor="success.main" sub={view === "dates" ? `${rupees(summary.income.fees)} fees · ${rupees(summary.income.bookings)} bookings` : vsLast(summary.income.total, summary.previousIncome)} />
             </Grid>
             <Grid item xs={6} sm={3}>
-              <StatTile label="Spent" value={rupees(summary.total)} sub={vsLast(summary.total, summary.previousTotal)} />
+              <StatTile label="Spent" value={rupees(summary.total)} sub={view === "dates" ? `${entries.filter((e) => !isIncome(e)).length} expense entries` : vsLast(summary.total, summary.previousTotal)} />
             </Grid>
             <Grid item xs={6} sm={3}>
               <StatTile
-                label={summary.net >= 0 ? "Saved this month" : "Short this month"}
+                label={view === "dates" ? (summary.net >= 0 ? "Saved" : "Short") : summary.net >= 0 ? "Saved this month" : "Short this month"}
                 value={rupees(Math.abs(summary.net))}
                 valueColor={summary.net >= 0 ? "success.main" : "error.main"}
                 sub="money in − spent"
               />
             </Grid>
             <Grid item xs={6} sm={3}>
-              {summary.reserve.tracked ? (
+              {view === "dates" ? (
+                <StatTile label="Dates" value={`${Math.round((new Date(`${to}T00:00:00`).getTime() - new Date(`${from}T00:00:00`).getTime()) / 86400000) + 1} days`} sub={rangeLabel(from, to)} />
+              ) : summary.reserve.tracked ? (
                 <StatTile
                   label="Reserve cash"
                   value={rupees(summary.reserve.closing || 0)}
@@ -371,6 +535,12 @@ export default function MoneyPage() {
 
           {(summary.income.total > 0 || summary.total > 0) && (
           <Grid container spacing={1.5} sx={{ mb: 3 }}>
+            <Grid item xs={12} sm={5}>
+              <InVsOut income={summary.income.total} spent={summary.total} />
+            </Grid>
+            <Grid item xs={12} sm={7}>
+              <IncomeReceivers rows={summary.income.byReceiver} />
+            </Grid>
             <Grid item xs={12}>
               <IncomeSources rows={summary.income.sources} total={summary.income.total} />
             </Grid>
@@ -389,7 +559,7 @@ export default function MoneyPage() {
           <TextField
             fullWidth
             size="small"
-            placeholder="Search this month"
+            placeholder={view === "dates" ? "Search these dates" : "Search this month"}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             InputProps={{ startAdornment: <InputAdornment position="start"><Search /></InputAdornment> }}
@@ -398,7 +568,7 @@ export default function MoneyPage() {
 
           {byDay.length === 0 ? (
             <Typography color="text.secondary" textAlign="center" sx={{ py: 4 }}>
-              No entries {query ? "match your search" : "this month"}. Fees, bookings and tournament entries are counted automatically.
+              No entries {query ? "match your search" : view === "dates" ? "for these dates" : "this month"}. Fees, bookings and tournament entries are counted automatically.
             </Typography>
           ) : (
             <Stack spacing={2}>
@@ -453,6 +623,7 @@ export default function MoneyPage() {
           people={settings.expenses.people}
           categories={settings.expenses.categories}
           incomeCategories={settings.expenses.incomeCategories}
+          me={me}
           fullScreen={fullScreen}
           onClose={() => setEditing(null)}
           onSaved={() => {
@@ -534,6 +705,7 @@ function EntryDialog({
   people,
   categories,
   incomeCategories,
+  me,
   fullScreen,
   onClose,
   onSaved,
@@ -541,7 +713,10 @@ function EntryDialog({
   entry: Partial<Entry>;
   people: string[];
   categories: string[];
+  /** The owner's "other money" categories; membership and booking categories come from the app's own lists */
   incomeCategories: string[];
+  /** The signed-in person's name on the people list */
+  me: string;
   fullScreen: boolean;
   onClose: () => void;
   onSaved: () => void;
@@ -550,24 +725,33 @@ function EntryDialog({
   const [type, setType] = useState<EntryType>(entry.type === "income" ? "income" : "expense");
   const [amount, setAmount] = useState(entry.amount ? String(entry.amount) : "");
   const [description, setDescription] = useState(entry.description || "");
-  const [category, setCategory] = useState(entry.category || "");
-  const [paidBy, setPaidBy] = useState(entry.paidBy || people[0] || "");
+  // expense category
+  const [category, setCategory] = useState(entry.type === "income" ? "" : entry.category || "");
+  // money-in category: a membership fee (Preferred Sport × Champion Type, as on the registration
+  // form), a booking (the /bookslot sports) or other money (Settings)
+  const startCategory = entry.type === "income" ? LEGACY_INCOME_CATEGORIES[entry.category || ""] || entry.category || "" : "";
+  const startMember = parseMemberCategory(startCategory);
+  const startBooking = startMember ? null : parseBookingCategory(startCategory);
+  const [kind, setKind] = useState<IncomeKind>(startCategory ? incomeKind(startCategory) : "booking");
+  const [sport, setSport] = useState(startMember?.sport || "");
+  const [champType, setChampType] = useState(startMember?.champType || "");
+  const [bookingSport, setBookingSport] = useState(startBooking || "");
+  const [other, setOther] = useState(startCategory && !startMember && !startBooking ? startCategory : "");
+  const [paidBy, setPaidBy] = useState(entry.paidBy || me || people[0] || "");
   const [method, setMethod] = useState<"cash" | "gpay">(entry.paymentMethod || "cash");
   const [date, setDate] = useState((entry.date ? new Date(entry.date) : new Date()).toLocaleDateString("en-CA"));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const income = type === "income";
-  const list = income ? incomeCategories : categories;
-  const chosen = category || list[0] || "";
-
-  const switchType = (t: EntryType) => {
-    if (t === type) return;
-    setType(t);
-    setCategory("");
-  };
+  const incomeChosen =
+    kind === "membership" ? (sport && champType ? memberCategory(sport, champType) : "") : kind === "booking" ? (bookingSport ? bookingCategory(bookingSport) : "") : other;
+  const chosen = income ? incomeChosen : category || categories[0] || "";
 
   // Keep values from older entries selectable even if removed from Settings
-  const categoryOptions = chosen && !list.includes(chosen) ? [...list, chosen] : list;
+  const categoryOptions = category && !categories.includes(category) ? [...categories, category] : categories;
+  const otherOptions = other && !incomeCategories.includes(other) ? [...incomeCategories, other] : incomeCategories;
+  const sportOptions = sport && !REGISTRATION_SPORTS.includes(sport) ? [...REGISTRATION_SPORTS, sport] : REGISTRATION_SPORTS;
+  const bookingOptions = bookingSport && !BOOKING_SPORTS.includes(bookingSport) ? [...BOOKING_SPORTS, bookingSport] : BOOKING_SPORTS;
   const peopleOptions = paidBy && !people.includes(paidBy) ? [...people, paidBy] : people;
 
   const save = async () => {
@@ -599,12 +783,16 @@ function EntryDialog({
     else setError(data.error || "Failed to delete");
   };
 
+  const pickChip = (label: string, selected: boolean, onClick: () => void) => (
+    <Chip key={label} label={label} color={selected ? (income ? "success" : "primary") : "default"} variant={selected ? "filled" : "outlined"} onClick={onClick} />
+  );
+
   return (
     <Dialog open onClose={saving ? undefined : onClose} fullScreen={fullScreen} maxWidth="xs" fullWidth>
       <DialogTitle>{isNew ? (income ? "Add money in" : "Add expense") : income ? "Edit money in" : "Edit expense"}</DialogTitle>
       <DialogContent dividers>
         <Stack spacing={2.5}>
-          <ToggleButtonGroup fullWidth exclusive color={income ? "success" : "primary"} value={type} onChange={(_, v) => v && switchType(v)}>
+          <ToggleButtonGroup fullWidth exclusive color={income ? "success" : "primary"} value={type} onChange={(_, v) => v && setType(v)}>
             <ToggleButton value="expense">Expense</ToggleButton>
             <ToggleButton value="income">Money in</ToggleButton>
           </ToggleButtonGroup>
@@ -623,19 +811,53 @@ function EntryDialog({
             inputProps={{ maxLength: 200 }}
             placeholder={income ? "e.g. Walk-in badminton cash, land sale advance, sponsor for Diwali cup" : "e.g. Shuttle box, EB bill, cement for new court"}
           />
-          <Box>
-            <Typography variant="subtitle2" gutterBottom>Category</Typography>
-            <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>
-              {categoryOptions.map((c) => (
-                <Chip key={c} label={c} color={chosen === c ? (income ? "success" : "primary") : "default"} variant={chosen === c ? "filled" : "outlined"} onClick={() => setCategory(c)} />
-              ))}
-            </Stack>
-            {income && (
-              <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>
-                Fees, court bookings and tournament entries recorded in the app are counted by themselves — add here only money that isn&apos;t in the app (walk-in cash, a sponsor, reserve money…). The Money in by source table shows both side by side.
+          {income ? (
+            <Box data-testid="income-category">
+              <Typography variant="subtitle2" gutterBottom>Category</Typography>
+              <ToggleButtonGroup fullWidth exclusive size="small" color="success" value={kind} onChange={(_, v) => v && setKind(v)} sx={{ mb: 1.5 }}>
+                <ToggleButton value="membership">Membership fee</ToggleButton>
+                <ToggleButton value="booking">Booking</ToggleButton>
+                <ToggleButton value="other">Other</ToggleButton>
+              </ToggleButtonGroup>
+              {kind === "membership" && (
+                <Stack direction="row" spacing={1.5}>
+                  <TextField select fullWidth size="small" label="Sport" value={sport} onChange={(e) => setSport(e.target.value)} inputProps={{ "aria-label": "Sport" }}>
+                    {sportOptions.map((sp) => (
+                      <MenuItem key={sp} value={sp}>{sp}</MenuItem>
+                    ))}
+                  </TextField>
+                  <TextField select fullWidth size="small" label="Champion type" value={champType} onChange={(e) => setChampType(e.target.value)} inputProps={{ "aria-label": "Champion type" }}>
+                    {CHAMP_TYPES.map((t) => (
+                      <MenuItem key={t} value={t}>{champTypeLabel(t)}</MenuItem>
+                    ))}
+                  </TextField>
+                </Stack>
+              )}
+              {kind === "booking" && (
+                <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>
+                  {bookingOptions.map((sp) => pickChip(sp, bookingSport === sp, () => setBookingSport(sp)))}
+                </Stack>
+              )}
+              {kind === "other" && (
+                <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>
+                  {otherOptions.map((c) => pickChip(c, other === c, () => setOther(c)))}
+                </Stack>
+              )}
+              <Typography variant="caption" color={chosen ? "success.main" : "text.secondary"} component="div" sx={{ mt: 1, fontWeight: chosen ? 700 : 400 }} data-testid="chosen-category">
+                {chosen ? `Saved as: ${chosen}` : kind === "membership" ? "Choose the sport and champion type, as on the registration form" : kind === "booking" ? "Choose what was booked, as on the booking page" : "Choose a category"}
               </Typography>
-            )}
-          </Box>
+              <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.5 }}>
+                Fees, bookings and tournament entries recorded in the app are counted by themselves — add here only money that isn&apos;t in the app (walk-in cash, a sponsor, reserve money…).
+              </Typography>
+            </Box>
+          ) : (
+            <Box>
+              <Typography variant="subtitle2" gutterBottom>Category</Typography>
+              <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>
+                {categoryOptions.map((c) => pickChip(c, chosen === c, () => setCategory(c)))}
+              </Stack>
+            </Box>
+          )}
           <Box>
             <Typography variant="subtitle2" gutterBottom>{income ? "Received by" : "Paid by"}</Typography>
             <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>

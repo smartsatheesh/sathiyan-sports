@@ -103,7 +103,6 @@ const Navbar = () => {
   if (isClubAdmin) {
     profileMenuItems.unshift(
       { label: "Club admin", href: "/admin", icon: <Dashboard /> },
-      { label: "Membership Fees", href: "/admin/fees", icon: <Payments /> },
       { label: "Verify Payments", href: "/admin/payments", icon: <Payments /> },
       { label: "Club profile & branding", href: "/admin/club", icon: <Dashboard /> },
       { label: "Prices & settings", href: "/admin/settings", icon: <Dashboard /> }
@@ -132,11 +131,6 @@ const Navbar = () => {
         label: "Admin home",
         href: "/admin",
         icon: <Dashboard />,
-      },
-      {
-        label: "Membership Fees",
-        href: "/admin/fees",
-        icon: <Payments />,
       },
       {
         label: "Verify Payments",

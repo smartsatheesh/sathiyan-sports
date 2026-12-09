@@ -4,7 +4,7 @@ import { useSiteSettings } from "../../hooks/useSiteSettings";
 import { calculateMembershipPrice, CLASS_SPORTS, MEMBER_SPORTS, programFor, programMonthlyFee, programLabel, feeCategoryLabel } from "../../lib/pricing";
 import { ASSIGNABLE_ROLES, isStaff, ROLE_LABELS } from "../../lib/roles";
 import { ageSummary, categoryMismatch, champTypeForDob, todayIST } from "../../lib/age";
-import React, { useState, useEffect, useCallback, memo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, memo } from "react";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import {
@@ -46,6 +46,7 @@ import {
   Tooltip,
 } from "@mui/material";
 import { format, startOfMonth, endOfMonth, isWithinInterval, startOfDay, endOfDay, addDays } from "date-fns";
+import { BOOKING_SPORTS } from "../../lib/categories";
 import {
   Dashboard,
   Edit,
@@ -200,13 +201,6 @@ interface User {
   subscriptionAmount?: number;
 }
 
-interface Stats {
-  totalBookings: number;
-  todaysBookings: number;
-  totalRevenue: number;
-  monthlyRevenue: number;
-}
-
 interface TabPanelProps {
   children?: React.ReactNode;
   index: number;
@@ -240,12 +234,6 @@ export default function AdminDashboard() {
   const [tabValue, setTabValue] = useState(0);
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [users, setUsers] = useState<User[]>([]);
-  const [stats, setStats] = useState<Stats>({
-    totalBookings: 0,
-    todaysBookings: 0,
-    totalRevenue: 0,
-    monthlyRevenue: 0,
-  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [alert, setAlert] = useState<{ type: 'success' | 'error' | 'info', message: string } | null>(null);
@@ -297,6 +285,54 @@ export default function AdminDashboard() {
   const [bookingEndDateFilter, setBookingEndDateFilter] = useState('');
   const [showBookingAlerts, setShowBookingAlerts] = useState(false);
   const [bookingDateFilter, setBookingDateFilter] = useState<'today' | 'tomorrow' | 'all'>('today');
+  // Sport as on the booking page (/bookslot)
+  const [bookingSportFilter, setBookingSportFilter] = useState<string>('all');
+
+  // The bookings the table shows: sport, day, date range and alerts filters together
+  const filteredBookings = useMemo(() => {
+    const today = startOfDay(new Date());
+    const tomorrow = addDays(today, 1);
+    return bookings
+      .filter((booking) => {
+        const bookingDate = new Date(booking.date);
+        if (bookingSportFilter !== 'all' && booking.sport !== bookingSportFilter) return false;
+        if (bookingDateFilter === 'today' && startOfDay(bookingDate).getTime() !== today.getTime()) return false;
+        if (bookingDateFilter === 'tomorrow' && startOfDay(bookingDate).getTime() !== tomorrow.getTime()) return false;
+        // custom date range, inclusive on both ends
+        if (bookingStartDateFilter && bookingDate < startOfDay(new Date(bookingStartDateFilter))) return false;
+        if (bookingEndDateFilter && bookingDate > endOfDay(new Date(bookingEndDateFilter))) return false;
+        // alerts = payments still pending or failed
+        if (showBookingAlerts) return booking.paymentStatus === 'pending' || booking.paymentStatus === 'failed';
+        return true;
+      })
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()); // newest first
+  }, [bookings, bookingSportFilter, bookingDateFilter, bookingStartDateFilter, bookingEndDateFilter, showBookingAlerts]);
+
+  // The cards above the table follow the same filters. Money counts paid bookings that were not
+  // cancelled (the same rule as the Money page); "this month" is by play date, for the chosen sport.
+  const bookingStats = useMemo(() => {
+    const isLive = (b: Booking) => b.bookingStatus !== 'cancelled';
+    const isPaid = (b: Booking) => isLive(b) && ['completed', 'paid', 'confirmed'].includes(b.paymentStatus);
+    const sum = (list: Booking[]) => list.reduce((total, b) => total + (Number(b.totalAmount) || 0), 0);
+    const today = startOfDay(new Date()).getTime();
+    const month = { start: startOfMonth(new Date()), end: endOfMonth(new Date()) };
+    const inSport = bookings.filter((b) => bookingSportFilter === 'all' || b.sport === bookingSportFilter);
+    const thisMonth = inSport.filter((b) => isWithinInterval(new Date(b.date), month));
+    return {
+      shown: filteredBookings.filter(isLive).length,
+      today: inSport.filter((b) => isLive(b) && startOfDay(new Date(b.date)).getTime() === today).length,
+      revenueShown: sum(filteredBookings.filter(isPaid)),
+      monthBookings: thisMonth.filter(isLive).length,
+      revenueMonth: sum(thisMonth.filter(isPaid)),
+    };
+  }, [bookings, filteredBookings, bookingSportFilter]);
+  const bookingFilterLabel = [
+    bookingSportFilter === 'all' ? 'All sports' : bookingSportFilter,
+    bookingStartDateFilter || bookingEndDateFilter
+      ? `${bookingStartDateFilter || '…'} to ${bookingEndDateFilter || '…'}`
+      : bookingDateFilter === 'today' ? 'today' : bookingDateFilter === 'tomorrow' ? 'tomorrow' : 'all dates',
+    showBookingAlerts ? 'alerts only' : '',
+  ].filter(Boolean).join(' · ');
   
   // User pagination states
   const [userPage, setUserPage] = useState(0);
@@ -498,87 +534,6 @@ export default function AdminDashboard() {
       if (usersData.success) {
         setUsers(usersData.users);
       }
-
-      // Filter bookings by subscription validity
-      const today = new Date();
-      today.setHours(0, 0, 0, 0); // Set to start of day for fair comparison
-      
-      // Create a map of user IDs to user objects for quick lookup
-      const userMap = new Map((usersData.users || []).map((user: User) => [user._id, user]));
-      
-      // Filter bookings to only include those with valid subscriptions
-      const validBookings = (bookingsData.bookings || []).filter((booking: Booking) => {
-        // If booking has no userId, include it (guest bookings or legacy data)
-        if (!booking.userId) return true;
-        
-        const user = userMap.get(booking.userId) as User | undefined;
-        if (!user) return true; // Include if user not found
-        
-        // Check if user has active subscription
-        if (!user.subscriptionStartDate || !user.subscriptionEndDate) {
-          return false; // No subscription dates, exclude
-        }
-        
-        const bookingDate = new Date(booking.date);
-        const subscriptionStart = new Date(user.subscriptionStartDate);
-        const subscriptionEnd = new Date(user.subscriptionEndDate);
-        const nextDueDate = user.nextDueDate ? new Date(user.nextDueDate) : null;
-        
-        // Booking must be within subscription period
-        if (bookingDate < subscriptionStart || bookingDate > subscriptionEnd) {
-          return false;
-        }
-        
-        // Subscription must not be expired (nextDueDate > today)
-        if (nextDueDate && nextDueDate <= today) {
-          return false; // Subscription is overdue/expired
-        }
-        
-        return true; // Valid subscription
-      });
-
-      // Calculate stats efficiently using filtered bookings
-      const todaysBookings = validBookings.filter(
-        (booking: Booking) => new Date(booking.date).toDateString() === today.toDateString()
-      ).length;
-
-      const totalRevenue = validBookings.filter(
-        (booking: Booking) => booking.paymentStatus === 'paid'
-      ).reduce((sum: number, booking: Booking) => sum + booking.totalAmount, 0) || 0;
-
-      // Calculate monthly revenue for current month
-      const monthStart = startOfMonth(new Date());
-      const monthEnd = endOfMonth(new Date());
-      const monthlyRevenue = validBookings.filter(
-        (booking: Booking) => {
-          if (booking.paymentStatus !== 'paid') return false;
-          const bookingDate = new Date(booking.date);
-          return isWithinInterval(bookingDate, { start: monthStart, end: monthEnd });
-        }
-      ).reduce((sum: number, booking: Booking) => sum + booking.totalAmount, 0) || 0;
-
-      // Console logging for debugging
-      console.log('📊 Slot Stats Debug:', {
-        totalAllBookings: bookingsData.bookings?.length || 0,
-        validBookings: validBookings.length,
-        todaysBookings,
-        totalRevenue,
-        monthlyRevenue,
-        filterDetails: {
-          todayDate: today.toISOString().split('T')[0],
-          validSubscriptions: (usersData.users || []).filter((u: User) => {
-            const nextDue = u.nextDueDate ? new Date(u.nextDueDate) : null;
-            return nextDue && nextDue > today;
-          }).length
-        }
-      });
-
-      setStats({
-        totalBookings: validBookings.length,
-        todaysBookings,
-        totalRevenue,
-        monthlyRevenue,
-      });
 
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to fetch data');
@@ -1293,22 +1248,25 @@ export default function AdminDashboard() {
       {/* Stats Cards */}
       <Grid container spacing={1.5} sx={{ mb: 3 }}>
         {[
-          { title: "Total Bookings", value: stats.totalBookings, color: "primary.main" },
-          { title: "Today's Bookings", value: stats.todaysBookings, color: "success.main" },
+          { title: "Bookings shown", value: bookingStats.shown, sub: bookingFilterLabel, color: "primary.main" },
+          { title: "Today's bookings", value: bookingStats.today, sub: bookingSportFilter === 'all' ? 'All sports' : bookingSportFilter, color: "success.main" },
           // Revenue is the owner's view only
           ...(isAdmin ? [
-            { title: "Total Revenue", value: `₹${Math.round(stats.totalRevenue).toLocaleString('en-IN')}`, color: "warning.main" },
-            { title: "Monthly Revenue", value: `₹${Math.round(stats.monthlyRevenue).toLocaleString('en-IN')}`, color: "info.main" },
+            { title: "Revenue of bookings shown", value: `₹${Math.round(bookingStats.revenueShown).toLocaleString('en-IN')}`, sub: "paid, not cancelled", color: "warning.main" },
+            { title: `${format(new Date(), 'MMMM')} revenue`, value: `₹${Math.round(bookingStats.revenueMonth).toLocaleString('en-IN')}`, sub: `${bookingStats.monthBookings} booking${bookingStats.monthBookings === 1 ? '' : 's'} this month · ${bookingSportFilter === 'all' ? 'all sports' : bookingSportFilter}`, color: "info.main" },
           ] : []),
         ].map((stat, index) => (
           <Grid item xs={6} md={3} key={index}>
-            <Card variant="outlined" sx={{ height: "100%", display: "flex", flexDirection: "column" }}>
+            <Card variant="outlined" sx={{ height: "100%", display: "flex", flexDirection: "column" }} data-testid={`booking-stat-${index}`}>
               <CardContent sx={{ flex: 1, p: { xs: 1.5, sm: 2 } }}>
                 <Typography variant="caption" color="textSecondary">
                   {stat.title}
                 </Typography>
                 <Typography sx={{ color: stat.color, fontWeight: "bold", fontSize: { xs: "1.3rem", sm: "1.8rem" } }}>
                   {stat.value}
+                </Typography>
+                <Typography variant="caption" color="textSecondary" sx={{ display: "block", overflowWrap: "anywhere" }}>
+                  {stat.sub}
                 </Typography>
               </CardContent>
             </Card>
@@ -1396,7 +1354,7 @@ export default function AdminDashboard() {
                   label="Start Date"
                   type="date"
                   value={bookingStartDateFilter}
-                  onChange={(e) => setBookingStartDateFilter(e.target.value)}
+                  onChange={(e) => { setBookingStartDateFilter(e.target.value); if (e.target.value) setBookingDateFilter('all'); }}
                   InputLabelProps={{ shrink: true }}
                   size="small"
                 />
@@ -1408,7 +1366,7 @@ export default function AdminDashboard() {
                   label="End Date"
                   type="date"
                   value={bookingEndDateFilter}
-                  onChange={(e) => setBookingEndDateFilter(e.target.value)}
+                  onChange={(e) => { setBookingEndDateFilter(e.target.value); if (e.target.value) setBookingDateFilter('all'); }}
                   InputLabelProps={{ shrink: true }}
                   size="small"
                 />
@@ -1438,6 +1396,23 @@ export default function AdminDashboard() {
               </Grid>
 
               <Grid item xs={12} sm={6} md={3}>
+                <TextField
+                  select
+                  fullWidth
+                  size="small"
+                  label="Sport"
+                  value={bookingSportFilter}
+                  onChange={(e) => setBookingSportFilter(e.target.value)}
+                  inputProps={{ 'aria-label': 'Sport' }}
+                >
+                  <MenuItem value="all">All sports</MenuItem>
+                  {BOOKING_SPORTS.map((sport) => (
+                    <MenuItem key={sport} value={sport}>{sport}</MenuItem>
+                  ))}
+                </TextField>
+              </Grid>
+
+              <Grid item xs={12} sm={6} md={3}>
                 <Button
                   variant="outlined"
                   size="small"
@@ -1447,6 +1422,7 @@ export default function AdminDashboard() {
                     setBookingStartDateFilter('');
                     setBookingEndDateFilter('');
                     setShowBookingAlerts(false);
+                    setBookingSportFilter('all');
                   }}
                 >
                   Reset Filters
@@ -1471,42 +1447,7 @@ export default function AdminDashboard() {
                 </TableRow>
               </TableHead>
               <TableBody>
-                {bookings.filter(booking => {
-                  const bookingDate = new Date(booking.date);
-                  const today = startOfDay(new Date());
-                  const tomorrow = addDays(today, 1);
-
-                  // Filter by date type
-                  if (bookingDateFilter === 'today') {
-                    if (startOfDay(bookingDate).getTime() !== today.getTime()) return false;
-                  } else if (bookingDateFilter === 'tomorrow') {
-                    if (startOfDay(bookingDate).getTime() !== tomorrow.getTime()) return false;
-                  }
-
-                  // Filter by custom date range (inclusive on both start and end)
-                  if (bookingStartDateFilter || bookingEndDateFilter) {
-                    if (bookingStartDateFilter) {
-                      const startDate = startOfDay(new Date(bookingStartDateFilter));
-                      if (bookingDate < startDate) return false;
-                    }
-                    if (bookingEndDateFilter) {
-                      const endDate = endOfDay(new Date(bookingEndDateFilter));
-                      if (bookingDate > endDate) return false;
-                    }
-                  }
-
-                  // Filter by alert status (pending or failed payments)
-                  if (showBookingAlerts) {
-                    return booking.paymentStatus === 'pending' || booking.paymentStatus === 'failed';
-                  }
-
-                  return true;
-                })
-                .sort((a, b) => {
-                  // Sort by date descending (newest first)
-                  return new Date(b.date).getTime() - new Date(a.date).getTime();
-                })
-                .map((booking) => (
+                {filteredBookings.map((booking) => (
                   <TableRow key={booking._id}>
                     <TableCell>{booking.customerName}</TableCell>
                     <TableCell>{booking.sport}</TableCell>

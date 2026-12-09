@@ -5,6 +5,8 @@ import { authOptions } from '@/app/lib/authConfig';
 import { getFeeBoard, recordFeePayment } from '@/app/lib/fees.server';
 import { PaymentError } from '@/app/lib/payments.server';
 import { getPublicClub, listPublicClubs, scopeClub } from '@/app/lib/clubs.server';
+import { isDefaultClub } from '@/app/lib/clubs';
+import { defaultReceiver } from '@/app/lib/categories';
 
 export const dynamic = 'force-dynamic';
 
@@ -22,8 +24,11 @@ export async function GET(request: NextRequest) {
       session?.user?.role === 'admin' ? listPublicClubs() : Promise.resolve([]),
     ]);
     if (!clubInfo) return NextResponse.json({ success: false, error: 'Club not found' }, { status: 404 });
-    // `me` prefills "Received by" with the signed-in staff member
-    return NextResponse.json({ success: true, ...board, club: clubInfo, clubs, me: session?.user?.name || '' });
+    // `me` prefills "Received by": the signed-in staff member's own name on the people list
+    // ("Sasikumar" → "Sasi"), else "Staff"; partner clubs keep the account name
+    const name = session?.user?.name || '';
+    const me = isDefaultClub(club) ? defaultReceiver(name, board.people) : name;
+    return NextResponse.json({ success: true, ...board, club: clubInfo, clubs, me, strictReceivers: isDefaultClub(club) });
   } catch (error) {
     console.error('Failed to load fee board:', error);
     return NextResponse.json({ success: false, error: 'Failed to load fees' }, { status: 500 });

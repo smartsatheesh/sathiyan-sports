@@ -91,8 +91,11 @@ export const SLOT_HOURS = 0.5;
  * v7: Academic tuition joins it too.
  * v8: adults & veterans in badminton and football pay ₹1,500 (Dec 2026); members from before keep
  *     ₹1,200 as their negotiated fee (User.monthlyFee, pinned with `npm run fees:pin:apply`).
+ * v9: money-in categories for fees and bookings are derived from the registration and /bookslot
+ *     options (lib/categories.ts), so the saved list only holds "other" money; "Sathiyan" and
+ *     "Staff" join the people who pay / receive.
  */
-export const PRICING_VERSION = 8;
+export const PRICING_VERSION = 9;
 
 const FITNESS_NAME = "Yoga / Taekwondo / Fitness / Karate / Silambam / Academic Tuition";
 // Earlier default names of that programme, renamed on load unless the owner customised it
@@ -142,50 +145,17 @@ const TN_FIXED_HOLIDAYS: Holiday[] = [
   { date: "2027-12-25", name: "Christmas" },
 ];
 
-// ----- money-in sources -----
-// The Money page tallies money in by source: what the app counts by itself (fees by programme,
-// court bookings by sport, tournament entries) beside the money-in entries typed under the same
-// category name, so the owner can check cash in hand line by line.
-
-/** Money-in category for a court booking of this sport. */
-export const BOOKING_INCOME_SOURCES: Record<string, string> = {
-  "Shuttle Badminton": "Badminton court booking",
-  Football: "Football turf booking",
-  Cricket: "Cricket turf booking",
-  "Cricket Nets": "Cricket nets booking",
-  "Body Zorb": "Body Zorb booking",
-  "Functions and Events": "Functions & events",
-};
-export const bookingIncomeSource = (sport: string) => BOOKING_INCOME_SOURCES[sport] || `${sport} booking`;
-
-const PROGRAM_INCOME_SOURCES: Record<string, string> = {
-  badminton: "Badminton membership",
-  football: "Football membership",
-  cricket: "Cricket membership",
-  fitness: "Fitness & classes",
-};
-export const KIDS_INCOME_SOURCE = "Kids coaching";
-export const TOURNAMENT_INCOME_SOURCE = "Tournament income";
-
-/** Money-in category for a member's fee: kids are coached, everyone else holds a membership in their programme. */
-export function memberIncomeSource(program: CoachingProgram, champType?: string, gender?: string): string {
-  if (feeCategory(champType, gender) === "kids") return KIDS_INCOME_SOURCE;
-  return PROGRAM_INCOME_SOURCES[program.key] || programLabel(program, champType);
-}
-
-export const DEFAULT_INCOME_CATEGORIES = [
-  "Badminton membership",
-  "Football membership",
-  "Cricket membership",
-  KIDS_INCOME_SOURCE,
-  "Fitness & classes",
-  ...Object.values(BOOKING_INCOME_SOURCES),
-  TOURNAMENT_INCOME_SOURCE,
-  "Sponsorship",
-  "Reserve money",
-  "Land sale",
-  "Other income",
+// ----- money-in categories -----
+// Money-in categories for membership fees ("Football · Kids") and bookings ("Football booking")
+// are built from the registration and /bookslot options in lib/categories.ts, so they are the
+// same names everywhere. This list is only the *other* money the owner can edit in Settings.
+export const DEFAULT_INCOME_CATEGORIES = ["Tournament income", "Sponsorship", "Reserve money", "Land sale", "Other income"];
+// v8 kept its own per-sport names in the saved list for a few days; they are derived now
+const V8_DERIVED_INCOME = [
+  "Badminton membership", "Football membership", "Cricket membership", "Kids coaching", "Fitness & classes",
+  "Badminton court booking", "Football turf booking", "Cricket turf booking", "Cricket nets booking", "Body Zorb booking", "Functions & events",
 ];
+const DEFAULT_PEOPLE = ["Satheesh", "Sasi", "Maha", "Anu", "Sathiyan", "Staff"];
 
 export const DEFAULT_SETTINGS: SiteSettings = {
   pricingVersion: PRICING_VERSION,
@@ -211,7 +181,7 @@ export const DEFAULT_SETTINGS: SiteSettings = {
   },
   tournamentDefaultFee: 600,
   expenses: {
-    people: ["Satheesh", "Sasi", "Maha", "Anu"],
+    people: DEFAULT_PEOPLE,
     categories: [
       "Sathiyan sports",
       "Common",
@@ -238,6 +208,13 @@ export const EVENT_SESSIONS = [
   { time: "Full Day (06:00 - 24:00)", hours: 18 },
   { time: "Custom Hours (Minimum 3 hours)", hours: 3 },
 ];
+
+/** The owner's "other money" list: v8's per-sport names are dropped (they are derived now); empty → defaults. */
+function otherIncomeCategories(saved: string[] | undefined, version: number): string[] {
+  const list = (saved || []).filter((c) => version >= 9 || !V8_DERIVED_INCOME.includes(c));
+  if (!list.length) return DEFAULT_INCOME_CATEGORIES;
+  return version < 9 ? [...list, ...DEFAULT_INCOME_CATEGORIES.filter((c) => !list.includes(c))] : list;
+}
 
 /** Merge stored (possibly partial/old) settings over defaults so new fields always exist. */
 export function withDefaults(stored: Partial<SiteSettings> | null | undefined): SiteSettings {
@@ -273,14 +250,14 @@ export function withDefaults(stored: Partial<SiteSettings> | null | undefined): 
         }
       : DEFAULT_SETTINGS.membership,
     expenses: {
-      people: s.expenses?.people?.length ? s.expenses.people : DEFAULT_SETTINGS.expenses.people,
+      // v9: "Sathiyan" and "Staff" can also pay or receive; lists saved before then get them appended
+      people: !s.expenses?.people?.length
+        ? DEFAULT_SETTINGS.expenses.people
+        : version < 9
+          ? [...s.expenses.people, ...["Sathiyan", "Staff"].filter((p) => !s.expenses!.people.some((x) => x.toLowerCase() === p.toLowerCase()))]
+          : s.expenses.people,
       categories: s.expenses?.categories?.length ? s.expenses.categories : DEFAULT_SETTINGS.expenses.categories,
-      // v8 added the per-programme / per-sport sources; lists saved before then get the missing ones appended
-      incomeCategories: !s.expenses?.incomeCategories?.length
-        ? DEFAULT_SETTINGS.expenses.incomeCategories
-        : version < 8
-          ? [...s.expenses.incomeCategories, ...DEFAULT_INCOME_CATEGORIES.filter((c) => !s.expenses!.incomeCategories.includes(c))]
-          : s.expenses.incomeCategories,
+      incomeCategories: otherIncomeCategories(s.expenses?.incomeCategories, version),
       openingBalance: Number.isFinite(Number(s.expenses?.openingBalance)) ? Number(s.expenses!.openingBalance) : 0,
       openingMonth: /^\d{4}-(0[1-9]|1[0-2])$/.test(s.expenses?.openingMonth || "") ? s.expenses!.openingMonth : "",
     },

@@ -3,7 +3,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Alert,
-  Autocomplete,
   Avatar,
   Box,
   Button,
@@ -33,7 +32,8 @@ import {
   useTheme,
 } from "@mui/material";
 import { Add, DeleteOutline, EditOutlined, ExpandLess, ExpandMore, Refresh, Search, WhatsApp } from "@mui/icons-material";
-import { waNumber } from "@/app/lib/pricing";
+import { CHAMP_TYPES, waNumber } from "@/app/lib/pricing";
+import { champTypeLabel, NO_SPORT, NOT_RECORDED, REGISTRATION_SPORTS } from "@/app/lib/categories";
 import { daysBetweenYmd, periodEndYmd } from "@/app/lib/feePeriod";
 
 type FeeState = "overdue" | "lapsed" | "due_soon" | "paid" | "awaiting_verification" | "never_paid";
@@ -43,9 +43,12 @@ interface Member {
   champId: string;
   name: string;
   mobile: string;
-  champType: string;
+  champType: string; // as registered: kids / adult / veteran / ladies
+  champTypeLabel: string;
   categoryLabel: string;
-  sport: string;
+  ladiesRate: boolean; // a woman registered as adult or veteran pays the ladies rate
+  sport: string; // preferred sport as registered
+  category: string; // "Football · Kids"
   program: string;
   customFee: number | null;
   paidTill: string | null;
@@ -91,30 +94,27 @@ const fmtYmd = (ymd: string) => (ymd ? new Date(`${ymd}T00:00:00`).toLocaleDateS
 
 const rupees = (n: number) => `₹${n.toLocaleString("en-IN")}`;
 
-/** "Satheesh ₹4,000 · Sasi ₹1,500 · 2 to verify" under the collected-this-month tile */
-function collectedByText(by: { name: string; total: number }[], awaiting: number): string {
-  const parts = by.slice(0, 3).map((c) => `${c.name} ${rupees(c.total)}`);
-  if (awaiting) parts.push(`${awaiting} to verify`);
-  return parts.join(" · ") || "nothing yet";
+interface MonthPayment {
+  userId: string;
+  amount: number;
+  receivedBy: string | null;
+  paidOn: string | null;
 }
 
-// Who took the money: a name from Settings → Money → people, or any staff name typed in
-function ReceivedByField({ value, people, onChange }: { value: string; people: string[]; onChange: (v: string) => void }) {
+// Who took the money: one of the names in Settings → Money → people. A fixed list, so one person
+// is never split across two spellings in the tally. (A partner club with no list types the name.)
+function ReceivedByField({ value, people, strict, onChange }: { value: string; people: string[]; strict: boolean; onChange: (v: string) => void }) {
+  if (!strict && people.length === 0) {
+    return <TextField label="Received by" helperText="Who took the money" value={value} onChange={(e) => onChange(e.target.value)} inputProps={{ maxLength: 60, "aria-label": "Received by" }} />;
+  }
+  // a name recorded before the list was fixed stays selectable for that period
+  const options = value && !people.includes(value) ? [...people, value] : people;
   return (
-    <Autocomplete
-      freeSolo
-      options={people}
-      inputValue={value}
-      onInputChange={(_, v) => onChange(v)}
-      renderInput={(params) => (
-        <TextField
-          {...params}
-          label="Received by"
-          helperText="Who took the money"
-          inputProps={{ ...params.inputProps, maxLength: 60, "aria-label": "Received by" }}
-        />
-      )}
-    />
+    <TextField select label="Received by" helperText="Who took the money" value={value} onChange={(e) => onChange(e.target.value)} inputProps={{ "aria-label": "Received by" }}>
+      {options.map((p) => (
+        <MenuItem key={p} value={p}>{p}</MenuItem>
+      ))}
+    </TextField>
   );
 }
 
@@ -267,11 +267,11 @@ export default function AdminFeesPage() {
   const fullScreen = useMediaQuery(theme.breakpoints.down("sm"));
 
   const [members, setMembers] = useState<Member[]>([]);
-  const [collected, setCollected] = useState(0);
-  const [collectedBy, setCollectedBy] = useState<{ name: string; total: number }[]>([]);
+  const [monthPayments, setMonthPayments] = useState<MonthPayment[]>([]);
   const [people, setPeople] = useState<string[]>([]);
   const [receivers, setReceivers] = useState<string[]>([]);
   const [me, setMe] = useState("");
+  const [strictReceivers, setStrictReceivers] = useState(true);
   const [sportFilter, setSportFilter] = useState("all");
   const [receiverFilter, setReceiverFilter] = useState("all");
   const [loading, setLoading] = useState(true);
@@ -279,7 +279,8 @@ export default function AdminFeesPage() {
   const [toast, setToast] = useState("");
 
   const [tab, setTab] = useState<TabKey>("due");
-  const [group, setGroup] = useState<"all" | "kids" | "ladies" | "adult">("all");
+  // Champion type exactly as registered (the same four as the registration form)
+  const [group, setGroup] = useState<string>("all");
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [history, setHistory] = useState<Record<string, Period[]>>({});
@@ -301,11 +302,11 @@ export default function AdminFeesPage() {
       const data = await res.json();
       if (!data.success) throw new Error(data.error);
       setMembers(data.members);
-      setCollected(data.collectedThisMonth);
-      setCollectedBy(data.collectedBy || []);
+      setMonthPayments(data.monthPayments || []);
       setPeople(data.people || []);
       setReceivers(data.receivers || []);
       setMe(data.me || "");
+      setStrictReceivers(data.strictReceivers !== false);
       setClubName(data.club?.isDefault ? "Sathiyan Sports" : data.club?.name || "");
       setClubs(data.clubs || []);
     } catch (e: any) {
@@ -319,28 +320,53 @@ export default function AdminFeesPage() {
     load();
   }, [load]);
 
-  const inGroup = (m: Member) =>
-    group === "all" ||
-    (group === "kids" ? m.categoryLabel === "Kids" : group === "ladies" ? m.categoryLabel === "Ladies" : m.categoryLabel !== "Kids" && m.categoryLabel !== "Ladies");
+  // Filters use the member's registration exactly: Champion Type and Preferred Sport, as in
+  // Admin → Users. Received by is whoever took the member's latest payment.
   const isDue = (m: Member) => m.state === "overdue" || m.state === "never_paid";
-  const sportOf = (m: Member) => m.program || m.sport || "—";
-  const receiverOf = (m: Member) => m.lastReceivedBy || "—";
-  // the chips (kids / ladies / adults) plus the sport and received-by selects
-  const inFilters = (m: Member) =>
-    inGroup(m) && (sportFilter === "all" || sportOf(m) === sportFilter) && (receiverFilter === "all" || receiverOf(m) === receiverFilter);
-  const sportOptions = useMemo(() => Array.from(new Set(members.map(sportOf))).sort(), [members]);
-  const receiverOptions = useMemo(() => Array.from(new Set([...receivers, ...members.map(receiverOf)])).sort(), [members, receivers]);
+  const sportOf = (m: Member) => m.sport || NO_SPORT;
+  const receiverOf = (m: Member) => m.lastReceivedBy || NOT_RECORDED;
+  const inTypeAndSport = (m: Member) => (group === "all" || m.champType === group) && (sportFilter === "all" || sportOf(m) === sportFilter);
+  const inFilters = (m: Member) => inTypeAndSport(m) && (receiverFilter === "all" || receiverOf(m) === receiverFilter);
+  // the registration form's sports first, in its order; then anything older members still carry
+  const sportOptions = useMemo(() => {
+    const present = new Set(members.map(sportOf));
+    return [...REGISTRATION_SPORTS.filter((s) => present.has(s)), ...Array.from(present).filter((s) => !REGISTRATION_SPORTS.includes(s)).sort()];
+  }, [members]);
+  const receiverOptions = useMemo(
+    () => Array.from(new Set([...people, ...receivers, ...members.map(receiverOf)])),
+    [members, receivers, people]
+  );
 
   const counts = useMemo(() => {
     const g = members.filter(inFilters);
     return {
+      all: g,
       due: g.filter(isDue),
       soon: g.filter((m) => m.state === "due_soon"),
+      paid: g.filter((m) => m.state === "paid"),
       lapsed: g.filter((m) => m.state === "lapsed"),
       awaiting: g.filter((m) => m.state === "awaiting_verification"),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [members, group, sportFilter, receiverFilter]);
+
+  // This month's collections follow the same filters: the champion type and sport of the member
+  // who paid, and who received each payment. Every name on the list is shown, even at ₹0.
+  const collection = useMemo(() => {
+    const byUser = new Map(members.map((m) => [m.userId, m]));
+    const inScope = monthPayments.filter((p) => {
+      const m = byUser.get(p.userId);
+      return m ? inTypeAndSport(m) : group === "all" && sportFilter === "all";
+    });
+    const totals = new Map<string, number>(people.map((p) => [p, 0]));
+    for (const p of inScope) totals.set(p.receivedBy || NOT_RECORDED, (totals.get(p.receivedBy || NOT_RECORDED) || 0) + p.amount);
+    const byReceiver = Array.from(totals, ([name, total]) => ({ name, total }));
+    const shown = receiverFilter === "all" ? inScope : inScope.filter((p) => (p.receivedBy || NOT_RECORDED) === receiverFilter);
+    return { byReceiver, total: shown.reduce((s, p) => s + p.amount, 0), payments: shown.length };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [members, monthPayments, people, group, sportFilter, receiverFilter]);
+  const filtered = group !== "all" || sportFilter !== "all" || receiverFilter !== "all";
+  const filterText = [group !== "all" ? champTypeLabel(group) : "", sportFilter !== "all" ? sportFilter : "", receiverFilter !== "all" ? `received by ${receiverFilter}` : ""].filter(Boolean).join(" · ");
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -433,11 +459,11 @@ export default function AdminFeesPage() {
         </TextField>
       )}
 
-      <Grid container spacing={1.5} sx={{ mb: 2 }}>
+      <Grid container spacing={1.5} sx={{ mb: 1.5 }} data-testid="fee-tiles">
         {[
-          { label: "Overdue", value: counts.due.length, sub: rupees(dueTotal), color: "error.main", onClick: () => setTab("due") },
+          { label: "To collect", value: counts.due.length, sub: `${rupees(dueTotal)} due`, color: "error.main", onClick: () => setTab("due") },
           { label: "Due this week", value: counts.soon.length, sub: "send reminders", color: "warning.main", onClick: () => setTab("soon") },
-          { label: "Collected this month", value: rupees(collected), sub: collectedByText(collectedBy, counts.awaiting.length), color: "success.main", onClick: undefined },
+          { label: "Collected this month", value: rupees(collection.total), sub: `${collection.payments} payment${collection.payments === 1 ? "" : "s"}${counts.awaiting.length ? ` · ${counts.awaiting.length} to verify` : ""}`, color: "success.main", onClick: undefined },
         ].map((t) => (
           <Grid item xs={4} key={t.label}>
             <Paper
@@ -452,6 +478,26 @@ export default function AdminFeesPage() {
           </Grid>
         ))}
       </Grid>
+
+      {/* Who received this month's money: every name on the list, tap one to filter */}
+      <Paper variant="outlined" sx={{ p: 1.5, mb: 2 }} data-testid="collected-by">
+        <Typography variant="caption" color="text.secondary" component="div" sx={{ mb: 0.75 }}>
+          Collected this month, by who received it{group !== "all" || sportFilter !== "all" ? ` · ${[group !== "all" ? champTypeLabel(group) : "", sportFilter !== "all" ? sportFilter : ""].filter(Boolean).join(" · ")}` : ""}
+        </Typography>
+        <Stack direction="row" sx={{ flexWrap: "wrap", gap: 0.75 }}>
+          {collection.byReceiver.map((r) => (
+            <Chip
+              key={r.name}
+              size="small"
+              label={`${r.name} ${rupees(r.total)}`}
+              color={receiverFilter === r.name ? "success" : "default"}
+              variant={receiverFilter === r.name ? "filled" : "outlined"}
+              onClick={() => setReceiverFilter(receiverFilter === r.name ? "all" : r.name)}
+              sx={{ fontWeight: r.total > 0 ? 700 : 400, opacity: r.total > 0 || receiverFilter === r.name ? 1 : 0.7 }}
+            />
+          ))}
+        </Stack>
+      </Paper>
 
       {counts.due.length + counts.soon.length > 0 && (
         <Button
@@ -474,35 +520,44 @@ export default function AdminFeesPage() {
           onChange={(e) => setQuery(e.target.value)}
           InputProps={{ startAdornment: <InputAdornment position="start"><Search /></InputAdornment> }}
         />
-        <ToggleButtonGroup size="small" exclusive value={group} onChange={(_, v) => v && setGroup(v)} sx={{ flexShrink: 0 }}>
-          <ToggleButton value="all">All</ToggleButton>
-          <ToggleButton value="kids">Kids</ToggleButton>
-          <ToggleButton value="ladies">Ladies</ToggleButton>
-          <ToggleButton value="adult">Adults</ToggleButton>
-        </ToggleButtonGroup>
       </Stack>
 
-      <Stack direction="row" spacing={1.5} sx={{ mb: 1.5 }}>
+      <ToggleButtonGroup size="small" exclusive fullWidth value={group} onChange={(_, v) => v && setGroup(v)} sx={{ mb: 1.5 }} aria-label="Champion type">
+        <ToggleButton value="all">All types</ToggleButton>
+        {CHAMP_TYPES.map((t) => (
+          <ToggleButton key={t} value={t}>{champTypeLabel(t)}</ToggleButton>
+        ))}
+      </ToggleButtonGroup>
+
+      <Stack direction="row" spacing={1.5} sx={{ mb: filtered ? 0.75 : 1.5 }}>
         <TextField select size="small" fullWidth label="Sport" value={sportFilter} onChange={(e) => setSportFilter(e.target.value)} SelectProps={{ native: false }} inputProps={{ "aria-label": "Sport" }}>
           <MenuItem value="all">All sports</MenuItem>
           {sportOptions.map((s) => (
-            <MenuItem key={s} value={s}>{s === "—" ? "No sport" : s}</MenuItem>
+            <MenuItem key={s} value={s}>{s}</MenuItem>
           ))}
         </TextField>
         <TextField select size="small" fullWidth label="Received by" value={receiverFilter} onChange={(e) => setReceiverFilter(e.target.value)} inputProps={{ "aria-label": "Received by" }}>
           <MenuItem value="all">Anyone</MenuItem>
           {receiverOptions.map((r) => (
-            <MenuItem key={r} value={r}>{r === "—" ? "Not recorded" : r}</MenuItem>
+            <MenuItem key={r} value={r}>{r}</MenuItem>
           ))}
         </TextField>
       </Stack>
+      {filtered && (
+        <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1 }}>
+          <Typography variant="caption" color="text.secondary" sx={{ flex: 1 }} data-testid="filter-summary">
+            Showing {counts.all.length} member{counts.all.length === 1 ? "" : "s"} · {filterText}
+          </Typography>
+          <Button size="small" onClick={() => { setGroup("all"); setSportFilter("all"); setReceiverFilter("all"); }}>Clear filters</Button>
+        </Stack>
+      )}
 
       <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" allowScrollButtonsMobile sx={{ mb: 2 }}>
         <Tab value="due" label={`Due (${counts.due.length + counts.awaiting.length})`} />
         <Tab value="soon" label={`This week (${counts.soon.length})`} />
-        <Tab value="paid" label="Paid" />
+        <Tab value="paid" label={`Paid (${counts.paid.length})`} />
         <Tab value="lapsed" label={`Lapsed (${counts.lapsed.length})`} />
-        <Tab value="all" label="All" />
+        <Tab value="all" label={`All (${counts.all.length})`} />
       </Tabs>
 
       {tab === "lapsed" && (
@@ -533,8 +588,8 @@ export default function AdminFeesPage() {
                     </Avatar>
                     <Box sx={{ flex: 1, minWidth: 0 }}>
                       <Typography fontWeight={700} noWrap>{m.name}</Typography>
-                      <Typography variant="caption" color="text.secondary" noWrap component="div">
-                        {m.champId} · {m.program || m.sport || "—"} · {m.categoryLabel}
+                      <Typography variant="caption" color="text.secondary" component="div">
+                        {m.champId} · {m.sport || NO_SPORT} · {m.champTypeLabel}{m.ladiesRate ? " · ladies rate" : ""}
                       </Typography>
                       {m.lastPaidOn && (
                         <Typography variant="caption" color="text.secondary" noWrap component="div">
@@ -638,6 +693,7 @@ export default function AdminFeesPage() {
           club={club}
           people={people}
           me={me}
+          strict={strictReceivers}
           fullScreen={fullScreen}
           onClose={() => setRecordFor(null)}
           onSaved={(msg) => {
@@ -657,6 +713,7 @@ export default function AdminFeesPage() {
           member={editing.member}
           period={editing.period}
           people={people}
+          strict={strictReceivers}
           fullScreen={fullScreen}
           onClose={() => setEditing(null)}
           onSaved={(msg) => {
@@ -695,6 +752,7 @@ function RecordPaymentDialog({
   club,
   people,
   me,
+  strict,
   fullScreen,
   onClose,
   onSaved,
@@ -703,6 +761,7 @@ function RecordPaymentDialog({
   club: string;
   people: string[];
   me: string;
+  strict: boolean;
   fullScreen: boolean;
   onClose: () => void;
   onSaved: (message: string) => void;
@@ -716,7 +775,8 @@ function RecordPaymentDialog({
   const [endDate, setEndDate] = useState(periodEndYmd(member.nextStart, 1));
   const [endTouched, setEndTouched] = useState(false);
   const [paidOn, setPaidOn] = useState(todayYmd());
-  const [receivedBy, setReceivedBy] = useState(me || people[0] || "");
+  // the signed-in staff member's own name on the list (the server resolves "Sasikumar" to "Sasi")
+  const [receivedBy, setReceivedBy] = useState(me || "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -827,7 +887,7 @@ function RecordPaymentDialog({
             />
           )}
 
-          <ReceivedByField value={receivedBy} people={people} onChange={setReceivedBy} />
+          <ReceivedByField value={receivedBy} people={people} strict={strict} onChange={setReceivedBy} />
 
           <PeriodDateFields
             startDate={startDate}
@@ -856,6 +916,7 @@ function EditPeriodDialog({
   member,
   period,
   people,
+  strict,
   fullScreen,
   onClose,
   onSaved,
@@ -863,6 +924,7 @@ function EditPeriodDialog({
   member: Member;
   period: Period;
   people: string[];
+  strict: boolean;
   fullScreen: boolean;
   onClose: () => void;
   onSaved: (message: string) => void;
@@ -931,7 +993,7 @@ function EditPeriodDialog({
             </ToggleButtonGroup>
           </Box>
 
-          <ReceivedByField value={receivedBy} people={people} onChange={setReceivedBy} />
+          <ReceivedByField value={receivedBy} people={people} strict={strict} onChange={setReceivedBy} />
 
           {error && <Alert severity="error">{error}</Alert>}
         </Stack>

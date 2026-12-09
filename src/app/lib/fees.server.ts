@@ -21,6 +21,7 @@ import {
   SUBSCRIPTION_MONTHS,
   SubscriptionType,
 } from "@/app/lib/pricing";
+import { champTypeLabel, memberCategory, receiverFor, STAFF_RECEIVER } from "@/app/lib/categories";
 import { normalizeUtr, isValidUtr } from "@/app/lib/upi";
 import { latestPaidTill, syncUserFeeStatus } from "@/app/lib/feeStatus.server";
 
@@ -48,10 +49,18 @@ export interface FeeMember {
   champId: string;
   name: string;
   mobile: string;
+  /** Champion type exactly as registered: kids / adult / veteran / ladies */
   champType: string;
-  /** "Kids" / "Ladies" / "Veteran" / "Adult" — who pays which price */
+  /** "Kids" / "Adult" / "Veteran" / "Ladies" as registered — the fee board's filter and label */
+  champTypeLabel: string;
+  /** "Kids" / "Ladies" / "Veteran" / "Adult" — who pays which price (women registered as adults pay the ladies rate) */
   categoryLabel: string;
+  /** A woman registered as adult or veteran: billed at the ladies rate */
+  ladiesRate: boolean;
+  /** Preferred sport exactly as registered */
   sport: string;
+  /** "Football · Kids" — the app-wide category name (lib/categories.ts) */
+  category: string;
   program: string;
   gender: string;
   /** The member's negotiated monthly fee, when the owner has set one (else null: programme price applies) */
@@ -93,7 +102,11 @@ export function userIdFromPayToken(token: string): string | null {
   return expected.length === given.length && timingSafeEqual(expected, given) ? userId : null;
 }
 
-export const payLinkFor = (userId: string, club?: string | null) => `${isDefaultClub(club) ? SITE_URL : siteUrlFor(club)}/pay/${payTokenFor(userId)}`;
+// "?v=" only changes the address WhatsApp caches its link preview under: bump it when the logo
+// or the preview text changes, so reminders stop showing the old picture. The page ignores it.
+const PAY_LINK_PREVIEW_VERSION = 2;
+export const payLinkFor = (userId: string, club?: string | null) =>
+  `${isDefaultClub(club) ? SITE_URL : siteUrlFor(club)}/pay/${payTokenFor(userId)}?v=${PAY_LINK_PREVIEW_VERSION}`;
 
 // ----- pricing helpers -----
 
@@ -148,6 +161,8 @@ export interface FeeBoard {
   people: string[];
   /** Every receiver seen in the club's paid periods, for the filter */
   receivers: string[];
+  /** Every fee payment taken this month (by payment date), newest first */
+  monthPayments: { userId: string; amount: number; receivedBy: string | null; paidOn: string | null }[];
 }
 
 /** Fee board for one club (each club has its own members, prices and collections). */
@@ -208,8 +223,11 @@ export async function getFeeBoard(club: string = DEFAULT_CLUB): Promise<FeeBoard
       name: u.name || "",
       mobile: u.mobile || u.phone || "",
       champType: u.champType || "adult",
+      champTypeLabel: champTypeLabel(u.champType),
       categoryLabel: feeCategoryLabel(u.champType, u.gender),
+      ladiesRate: feeCategoryLabel(u.champType, u.gender) === "Ladies" && (u.champType || "adult") !== "ladies",
       sport: u.preferredSport || "",
+      category: memberCategory(u.preferredSport, u.champType),
       program: programLabel(programFor(settings, u), u.champType),
       gender: u.gender || "",
       customFee: u.monthlyFee > 0 ? u.monthlyFee : null,
@@ -231,7 +249,9 @@ export async function getFeeBoard(club: string = DEFAULT_CLUB): Promise<FeeBoard
 
   const monthStart = getISTDayStart(`${toISTDateString(today).slice(0, 7)}-01`);
   const monthMatch = { paymentStatus: "Paid", lastPaymentDate: { $gte: monthStart }, userId: { $in: userIds } };
-  const [collected, byReceiver, receivers] = await Promise.all([
+  const [monthPaid, collected, byReceiver, receivers] = await Promise.all([
+    // every payment taken this month, so the page can total them by champion type, sport and receiver
+    (Subscription.find as any)(monthMatch).select("userId amount receivedBy lastPaymentDate").sort({ lastPaymentDate: -1 }).lean(),
     (Subscription.aggregate as any)([{ $match: monthMatch }, { $group: { _id: null, total: { $sum: "$amount" } } }]),
     (Subscription.aggregate as any)([
       { $match: monthMatch },
@@ -243,6 +263,12 @@ export async function getFeeBoard(club: string = DEFAULT_CLUB): Promise<FeeBoard
 
   return {
     members,
+    monthPayments: monthPaid.map((p: any) => ({
+      userId: String(p.userId),
+      amount: Number(p.amount) || 0,
+      receivedBy: p.receivedBy ? String(p.receivedBy) : null,
+      paidOn: p.lastPaymentDate ? new Date(p.lastPaymentDate).toISOString() : null,
+    })),
     collectedThisMonth: collected[0]?.total || 0,
     collectedBy: byReceiver.map((r: any) => ({ name: String(r._id), total: Number(r.total) || 0 })),
     people: settings.expenses.people,
@@ -292,6 +318,23 @@ async function buildPeriod(user: any, months: number, amount: number, startDate?
   };
 }
 
+/**
+ * Who took the money, as one of the names in Settings → Money → people, so the tally never
+ * splits one person across two spellings ("Sasikumar" the account vs "Sasi" on the list). A
+ * typed name must be on Sathiyan's list; with nothing typed it is the signed-in staff member's
+ * own name on the list, else "Staff". Partner clubs keep free text (their list may be empty).
+ */
+function resolveReceiver(typed: string | undefined, adminName: string, people: string[], club: string): string {
+  const name = cleanName(typed);
+  if (!isDefaultClub(club)) return name || adminName;
+  if (name) {
+    const person = receiverFor(name, people);
+    if (!person) throw new PaymentError(`Choose who received the money: ${people.join(", ")}`);
+    return person;
+  }
+  return receiverFor(adminName, people) || (people.includes(STAFF_RECEIVER) ? STAFF_RECEIVER : adminName);
+}
+
 /** Admin records a fee collected at the desk (cash or UPI already received). */
 export async function recordFeePayment(opts: {
   userId: string;
@@ -306,7 +349,7 @@ export async function recordFeePayment(opts: {
   /** "YYYY-MM-DD" IST the money was actually received; defaults to today */
   paidOn?: string;
   adminName: string;
-  /** Who took the money (a Settings → Money name or any staff name); defaults to the admin recording it */
+  /** Who took the money: a name from Settings → Money → people; defaults to the admin recording it */
   receivedBy?: string;
   /** Club the admin is acting for; members of other clubs are refused. */
   club: string;
@@ -333,7 +376,7 @@ export async function recordFeePayment(opts: {
     opts.endDate ? parseDay(opts.endDate, "Period end") : undefined
   );
   const paidOn = opts.paidOn ? parseDay(opts.paidOn, "Payment date") : new Date();
-  const receivedBy = cleanName(opts.receivedBy) || opts.adminName;
+  const receivedBy = resolveReceiver(opts.receivedBy, opts.adminName, settings.expenses.people, opts.club);
   const sub = await (Subscription.create as any)({
     ...period,
     paymentStatus: "Paid",
@@ -439,7 +482,11 @@ export async function editFeePeriod(opts: {
     updatedAt: new Date(),
   };
   if (opts.paidOn) $set.lastPaymentDate = parseDay(opts.paidOn, "Payment date");
-  const receivedBy = cleanName(opts.receivedBy);
+  // an untouched older name is kept as it is; a changed one must be on the list
+  const typedReceiver = cleanName(opts.receivedBy);
+  const receivedBy = !typedReceiver || typedReceiver === sub.receivedBy
+    ? typedReceiver
+    : resolveReceiver(typedReceiver, opts.adminName, (await getClubSettings(sub.club || DEFAULT_CLUB)).expenses.people, sub.club || DEFAULT_CLUB);
   if (receivedBy) $set.receivedBy = receivedBy;
   if (!sub.subscriptionPeriodId) $set.subscriptionPeriodId = `legacy-${sub._id}`;
   await (Subscription.updateOne as any)({ _id: sub._id }, { $set });
@@ -503,6 +550,7 @@ export async function getMemberFeeSummary(userId: string) {
     subscribed: String(user.subscribed || "").toLowerCase() === "yes",
     champId: user.champId,
     champType: user.champType || "adult",
+    champTypeLabel: champTypeLabel(user.champType),
     categoryLabel: feeCategoryLabel(user.champType, user.gender),
     sport: user.preferredSport || "",
     program: programLabel(programFor(settings, user), user.champType),
