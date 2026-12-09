@@ -10,6 +10,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/app/lib/authConfig";
 import { ASSIGNABLE_ROLES, isOwner } from "@/app/lib/roles";
 import { dobError } from "@/app/lib/age";
+import { normalizeSlots } from "@/app/lib/memberSlots";
 
 // GET - Fetch a specific user
 export async function GET(req: NextRequest, { params }: { params: { userId: string } }) {
@@ -69,6 +70,11 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
     const { password, _id, __v, ...updateData } = body;
 
     // Date of birth: a YYYY-MM-DD date, or empty to clear it (the age picks the category, lib/age.ts)
+    // Training time is a set of 30-minute slots stored as ranges; keep older free text ("-") as it is
+    if (typeof updateData.preferredTimeSlot === "string" && normalizeSlots(updateData.preferredTimeSlot)) {
+      updateData.preferredTimeSlot = normalizeSlots(updateData.preferredTimeSlot);
+    }
+
     if ("dateOfBirth" in updateData) {
       const dob = String(updateData.dateOfBirth || "").trim();
       const dobProblem = dobError(dob);
@@ -245,11 +251,10 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
       currentUser.preferredTimeSlot;
 
     if (isPaymentStatusChanging) {
-      // Parse preferredTimeSlot (e.g., "6:00 AM - 7:00 AM - S1")
-      const timeSlotParts = currentUser.preferredTimeSlot.split(' - ');
-      if (timeSlotParts.length >= 2) {
-        const timeSlot = `${timeSlotParts[0]} - ${timeSlotParts[1]}`;
-        const court = timeSlotParts[2] || currentUser.selectedCourt;
+      // The training time (one or more ranges) and the member's court
+      const timeSlot = normalizeSlots(currentUser.preferredTimeSlot);
+      if (timeSlot) {
+        const court = currentUser.selectedCourt;
         
         // Create registered slots for all weekdays
         const weekDays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];

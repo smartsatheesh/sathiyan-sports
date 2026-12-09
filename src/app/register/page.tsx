@@ -38,36 +38,10 @@ import Link from "next/link";
 import RegistrationSuccessPopup from "../components/RegistrationSuccessPopup";
 import { rememberClub, rememberedClub, useClub, useClubOptions } from "../hooks/useClubs";
 import { useTenant } from "../components/TenantProvider";
+import MemberSlotSelect from "../components/MemberSlotSelect";
 import { DEFAULT_CLUB, isDefaultClub } from "../lib/clubs";
 import { calculateMembershipPrice, CLASS_SPORTS, membershipPlanFor, programFor, programMonthlyFee, programLabel, feeCategoryLabel, SUBSCRIPTION_MONTHS, type SubscriptionType } from "../lib/pricing";
 import { ageSummary, champTypeForDob, dobError, todayIST } from "../lib/age";
-
-const TIME_SLOTS = [
-  "12:00 AM - 01:00 AM",
-  "01:00 AM - 02:00 AM",
-  "02:00 AM - 03:00 AM",
-  "03:00 AM - 04:00 AM",
-  "04:00 AM - 05:00 AM",
-  "05:00 AM - 06:00 AM",
-  "06:00 AM - 07:00 AM",
-  "07:00 AM - 08:00 AM",
-  "08:00 AM - 09:00 AM",
-  "09:00 AM - 10:00 AM",
-  "10:00 AM - 11:00 AM",
-  "11:00 AM - 12:00 PM",
-  "12:00 PM - 01:00 PM",
-  "01:00 PM - 02:00 PM",
-  "02:00 PM - 03:00 PM",
-  "03:00 PM - 04:00 PM",
-  "04:00 PM - 05:00 PM",
-  "05:00 PM - 06:00 PM",
-  "06:00 PM - 07:00 PM",
-  "07:00 PM - 08:00 PM",
-  "08:00 PM - 09:00 PM",
-  "09:00 PM - 10:00 PM",
-  "10:00 PM - 11:00 PM",
-  "11:00 PM - 12:00 AM",
-];
 
 export default function RegisterPage() {
   // Which club the member joins: ?club=<slug> (from a club's page), else the last one used here
@@ -813,35 +787,24 @@ export default function RegisterPage() {
             )}
           </FormControl>
 
-          {/* Time Slot Selection - Required */}
-          <FormControl fullWidth margin="normal" required error={!!fieldErrors.preferredTimeSlot}>
-            <InputLabel data-field="preferredTimeSlot">Preferred Time Slot</InputLabel>
-            <Select
-              value={formData.preferredTimeSlot}
-              label="Preferred Time Slot"
-              onChange={(e) => {
-                setFormData({ ...formData, preferredTimeSlot: e.target.value });
-                setCourtAvailability(null);
-                if (fieldErrors.preferredTimeSlot) {
-                  const newErrors = { ...fieldErrors };
-                  delete newErrors.preferredTimeSlot;
-                  setFieldErrors(newErrors);
-                }
-              }}
-            >
-              {TIME_SLOTS.map((slot) => (
-                <MenuItem key={slot} value={slot}>
-                  {slot}
-                </MenuItem>
-              ))}
-            </Select>
-            {fieldErrors.preferredTimeSlot && (
-              <Typography variant="caption" color="error" sx={{ mt: 0.5 }}>
-                {fieldErrors.preferredTimeSlot}
-              </Typography>
-            )}
-            
-          </FormControl>
+          {/* Training time: any number of 30-minute slots, picked like booking slots */}
+          <MemberSlotSelect
+            margin="normal"
+            required
+            value={formData.preferredTimeSlot}
+            error={!!fieldErrors.preferredTimeSlot}
+            helperText={fieldErrors.preferredTimeSlot || undefined}
+            onChange={(value) => {
+              setFormData({ ...formData, preferredTimeSlot: value });
+              setCourtAvailability(null);
+              setAvailabilityMessage("");
+              if (fieldErrors.preferredTimeSlot) {
+                const newErrors = { ...fieldErrors };
+                delete newErrors.preferredTimeSlot;
+                setFieldErrors(newErrors);
+              }
+            }}
+          />
 
           {/* Court Availability Check for Shuttle Badminton */}
           {formData.preferredSport === "Shuttle Badminton" && formData.preferredTimeSlot && (

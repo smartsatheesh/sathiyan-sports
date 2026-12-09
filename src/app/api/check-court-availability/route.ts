@@ -4,21 +4,18 @@ import User from "@/app/models/User";
 import Subscription from "@/app/models/Subscription";
 import { getISTDayStart, toISTDateString } from "@/app/lib/istDate";
 import { clubFilter, DEFAULT_CLUB } from "@/app/lib/clubs";
+import { halfHourLabel, slotIndexes, slotsText } from "@/app/lib/memberSlots";
 
 // How many badminton members train on each court at a time slot *this month*, so a new member
 // (or the desk) can pick a court with room. Only current members whose paid membership covers
 // some of the current calendar month count — people who left, or who haven't renewed for this
 // month, stay out of the numbers, and a renewal puts a member back in. A court takes up to
-// COURT_CAPACITY members per slot: the registration page won't offer a full court and the desk
-// is asked before assigning one. The API itself never blocks (the coach decides batches).
+// COURT_CAPACITY members at any one time: training times are sets of 30-minute slots
+// (lib/memberSlots.ts), so each half-hour asked about is counted on its own and a court's figure
+// is its busiest half-hour. The registration page won't offer a full court and the desk is asked
+// before assigning one. The API itself never blocks (the coach decides batches).
 const COURT_CAPACITY = 9;
 const COURTS = ["S1", "S2", "S3"];
-
-// "5:00 AM - 6:00 AM" → "05:00 AM - 06:00 AM", the format stored on members
-function normalizeTimeSlot(timeSlot: string): string {
-  if (!timeSlot) return timeSlot;
-  return timeSlot.replace(/\b(\d):/g, "0$1:");
-}
 
 /** [start, end) of the current IST calendar month and its label ("December 2026"). */
 function currentMonth() {
@@ -32,13 +29,16 @@ function currentMonth() {
 
 export async function POST(request: NextRequest) {
   try {
-    const { timeSlot, requestedCourt, sport = "Shuttle Badminton", excludeUserId } = await request.json().catch(() => ({}));
-    if (!timeSlot) {
+    const { timeSlot: rawTimeSlot, requestedCourt, sport = "Shuttle Badminton", excludeUserId } = await request.json().catch(() => ({}));
+    // the half-hours asked about: one of the old 1-hour options, or any set of 30-minute slots
+    const wanted = slotIndexes(rawTimeSlot);
+    if (!wanted.length) {
       return NextResponse.json(
         { success: false, message: "Time slot is required", canBook: false, availableCourts: [], suggestedCourts: [] },
         { status: 400 }
       );
     }
+    const timeSlot = slotsText(rawTimeSlot);
     await connectToMongoose();
     const month = currentMonth();
 
@@ -51,20 +51,28 @@ export async function POST(request: NextRequest) {
     const query: any = {
       ...clubFilter(DEFAULT_CLUB),
       preferredSport: sport,
-      preferredTimeSlot: normalizeTimeSlot(timeSlot),
       selectedCourt: { $in: COURTS },
       subscribed: { $in: ["yes", "Yes"] },
       _id: { $in: activeIds, ...(excludeUserId ? { $ne: excludeUserId } : {}) },
     };
-    const members: { selectedCourt?: string }[] = await (User.find as any)(query).select("selectedCourt").lean();
-    const byCourt: Record<string, number> = {};
-    for (const m of members) byCourt[m.selectedCourt || ""] = (byCourt[m.selectedCourt || ""] || 0) + 1;
+    const members: { selectedCourt?: string; preferredTimeSlot?: string }[] = await (User.find as any)(query).select("selectedCourt preferredTimeSlot").lean();
+    // members on each court in each half-hour asked about
+    const counts: Record<string, Record<number, number>> = Object.fromEntries(COURTS.map((c) => [c, {}]));
+    for (const m of members) {
+      const training = new Set(slotIndexes(m.preferredTimeSlot));
+      const row = counts[m.selectedCourt || ""];
+      if (!row) continue;
+      for (const i of wanted) if (training.has(i)) row[i] = (row[i] || 0) + 1;
+    }
 
     const availableCourts = COURTS.map((court) => {
-      const currentBookings = byCourt[court] || 0;
+      // the busiest of the half-hours asked about decides whether there is room
+      const busiest = wanted.reduce((best, i) => ((counts[court][i] || 0) > (counts[court][best] || 0) ? i : best), wanted[0]);
+      const currentBookings = counts[court][busiest] || 0;
       return {
         court,
         currentBookings,
+        busiestSlot: wanted.length > 1 && currentBookings > 0 ? slotsText(halfHourLabel(busiest)) : null,
         maxCapacity: COURT_CAPACITY,
         available: currentBookings < COURT_CAPACITY,
         full: currentBookings >= COURT_CAPACITY,

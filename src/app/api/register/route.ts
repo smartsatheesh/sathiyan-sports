@@ -10,6 +10,7 @@ import { clubExists, getClubDoc, getClubSettings } from "@/app/lib/clubs.server"
 import { DEFAULT_CLUB, isClubAdmin, isDefaultClub } from "@/app/lib/clubs";
 import { calculateMembershipPrice, programFor } from "@/app/lib/pricing";
 import { dobError } from "@/app/lib/age";
+import { normalizeSlots } from "@/app/lib/memberSlots";
 
 // Utility function to normalize time slot formats
 function normalizeTimeSlot(timeSlot: string): string {
@@ -68,6 +69,13 @@ export async function POST(req: Request) {
     }
     
     console.log('✅ All required fields validated');
+
+    // Training time: any number of 30-minute slots, stored as ranges ("05:00 PM - 06:30 PM")
+    if (body.preferredTimeSlot) {
+      const slots = normalizeSlots(String(body.preferredTimeSlot));
+      if (!slots) return NextResponse.json({ success: false, message: "Choose your time slots again" }, { status: 400 });
+      body.preferredTimeSlot = slots;
+    }
 
     // The date of birth decides the category (kids / adult / veteran / ladies), so every new member has one
     const dobProblem = dobError(body.dateOfBirth, { required: true });

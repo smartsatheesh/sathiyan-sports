@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { slotsOverlap } from "@/app/lib/memberSlots";
 import { connectToMongoose } from "@/app/server/mongodb";
 import User from "@/app/models/User";
 import Subscription from "@/app/models/Subscription";
@@ -120,7 +121,7 @@ export async function POST(req: NextRequest) {
             const userCourt = user.selectedCourt || 'S1';
             const userTimeSlot = user.preferredTimeSlot;
             
-            return userCourt === court && userTimeSlot === timeSlot;
+            return userCourt === court && slotsOverlap(userTimeSlot, timeSlot);
           }).map(user => ({
             _id: user._id.toString(),
             name: user.name,

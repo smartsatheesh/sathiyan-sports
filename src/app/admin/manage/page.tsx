@@ -47,6 +47,8 @@ import {
 } from "@mui/material";
 import { format, startOfMonth, endOfMonth, isWithinInterval, startOfDay, endOfDay, addDays } from "date-fns";
 import { BOOKING_SPORTS } from "../../lib/categories";
+import { slotsOverlap } from "../../lib/memberSlots";
+import MemberSlotSelect from "../../components/MemberSlotSelect";
 import {
   Dashboard,
   Edit,
@@ -819,7 +821,7 @@ export default function AdminDashboard() {
     // Get registered users ONLY if they have PAID and ACTIVE subscription for current month
     const registeredUsers = users.filter(user => 
       user.selectedCourt === courtId && 
-      user.preferredTimeSlot === timeSlot &&
+      slotsOverlap(user.preferredTimeSlot, timeSlot) &&
       user.preferredSport === 'Shuttle Badminton' &&
       user.paymentStatus === 'completed' && // Must have paid
       user.subscriptionStartDate && // Must have subscription
@@ -1893,7 +1895,7 @@ export default function AdminDashboard() {
                         const todayDate = new Date();
                         const registeredUsers = users.filter(user => {
                           if (user.selectedCourt !== courtId || 
-                              user.preferredTimeSlot !== slot ||
+                              !slotsOverlap(user.preferredTimeSlot, slot) ||
                               user.preferredSport !== 'Shuttle Badminton') {
                             return false;
                           }
@@ -2122,7 +2124,7 @@ export default function AdminDashboard() {
                           const today = new Date().toDateString();
                           const slotCounts = TIME_SLOTS.map(slot => {
                             const registeredCount = users.filter(user => 
-                              user.preferredTimeSlot === slot && 
+                              slotsOverlap(user.preferredTimeSlot, slot) && 
                               user.preferredSport === 'Shuttle Badminton'
                             ).length;
                             
@@ -2444,24 +2446,10 @@ export default function AdminDashboard() {
                 </FormControl>
               </Grid>
               <Grid item xs={12} sm={6}>
-                <FormControl fullWidth>
-                  <InputLabel>Preferred Time Slot</InputLabel>
-                  <Select
-                    value={editUserFormData.preferredTimeSlot}
-                    onChange={(e) => setEditUserFormData(prev => ({ ...prev, preferredTimeSlot: e.target.value }))}
-                    label="Preferred Time Slot"
-                    displayEmpty
-                  >
-                    <MenuItem value="">
-                      <em>Select a time slot</em>
-                    </MenuItem>
-                    {TIME_SLOTS.map((slot) => (
-                      <MenuItem key={slot} value={slot}>
-                        {slot}
-                      </MenuItem>
-                    ))}
-                  </Select>
-                </FormControl>
+                <MemberSlotSelect
+                  value={editUserFormData.preferredTimeSlot}
+                  onChange={(value) => setEditUserFormData(prev => ({ ...prev, preferredTimeSlot: value }))}
+                />
               </Grid>
               {editUserFormData.preferredSport === "Shuttle Badminton" && (
                 <Grid item xs={12} sm={6}>

@@ -4,6 +4,7 @@ import { authOptions } from '@/app/lib/authConfig';
 import { connectToMongoose } from '@/app/server/mongodb';
 import User from '@/app/models/User';
 import AttendanceRecord from '@/app/models/AttendanceRecord';
+import { slotsOverlap } from '@/app/lib/memberSlots';
 import Attendance from '@/app/models/Attendance';
 import { isLiveSession, sessionEndsAt } from '@/app/lib/attendance';
 import { invalidateAttendanceCache } from '@/app/lib/attendance.server';
@@ -59,14 +60,11 @@ export async function GET(req: NextRequest) {
       query.preferredSport = sport;
     }
 
-    if (timeSlot) {
-      query.preferredTimeSlot = timeSlot;
-    }
-
-    // Fetch students matching criteria
-    const students = await (User.find as any)(query)
+    // Fetch students matching criteria. A batch is everyone whose training time shares a
+    // half-hour with it (times are sets of 30-minute slots, so the texts need not be equal).
+    const students = (await (User.find as any)(query)
       .select('_id champId name email champType preferredSport preferredTimeSlot')
-      .lean();
+      .lean()).filter((s: any) => !timeSlot || s.preferredTimeSlot === timeSlot || slotsOverlap(s.preferredTimeSlot, timeSlot));
 
     // Register marks and door-QR check-ins for the day. Attendance is per day: a QR
     // check-in at any time makes the member present, whatever their usual batch.
