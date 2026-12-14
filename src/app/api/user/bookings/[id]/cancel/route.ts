@@ -22,10 +22,11 @@ export async function PUT(
     // Find the booking and verify ownership
     const booking = await (Booking.findOne as any)({
       _id: bookingId,
+      // an empty email or mobile must never match other people's bookings
       $or: [
         { userId: session.user.id },
-        { customerEmail: session.user.email },
-        { customerPhone: session.user.mobile }
+        ...(session.user.email ? [{ customerEmail: session.user.email }] : []),
+        ...(session.user.mobile ? [{ customerPhone: session.user.mobile }] : []),
       ]
     });
 

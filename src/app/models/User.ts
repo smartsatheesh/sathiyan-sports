@@ -12,10 +12,12 @@ const userSchema = new mongoose.Schema({
     type: String,
     required: [true, "Name is required"],
   },
+  // Optional: members sign in with their mobile number and are reached on WhatsApp.
+  // Not unique either, so siblings can share one.
   email: {
     type: String,
-    required: [true, "Email is required"],
-    // Removed unique constraint to allow siblings to share email
+    default: "",
+    trim: true,
   },
   mobile: {
     type: String,

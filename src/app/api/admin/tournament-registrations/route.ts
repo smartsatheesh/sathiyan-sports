@@ -7,6 +7,7 @@ import Player from '../../../models/Player';
 // populate('tournamentId') needs the Tournament model registered on this connection
 import '../../../models/Tournament';
 import { ALL_EVENT_TYPES } from '../../../lib/tournamentSports';
+import { sessionUser } from '@/app/lib/roles.server';
 
 function escapeCsv(value: unknown): string {
   const text = String(value ?? '');
@@ -19,14 +20,14 @@ function escapeCsv(value: unknown): string {
 export async function GET(req: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
-    if (!session?.user?.email) {
+    if (!session?.user) {
       return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
     }
 
     await connectToMongoose();
 
     const User = (await import('../../../models/User')).default;
-    const user = await (User.findOne as any)({ email: session.user.email });
+    const user = await sessionUser(session);
     if (!user || !canManageTournaments(user.role)) {
       return NextResponse.json({ success: false, error: 'Staff access required' }, { status: 403 });
     }
@@ -178,13 +179,13 @@ export async function GET(req: NextRequest) {
 export async function PATCH(req: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
-    if (!session?.user?.email) {
+    if (!session?.user) {
       return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
     }
 
     await connectToMongoose();
     const User = (await import('../../../models/User')).default;
-    const user = await (User.findOne as any)({ email: session.user.email });
+    const user = await sessionUser(session);
     if (!user || !canEditTournaments(user.role)) {
       return NextResponse.json({ success: false, error: 'Admin access required' }, { status: 403 });
     }
@@ -242,13 +243,13 @@ export async function PATCH(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
-    if (!session?.user?.email) {
+    if (!session?.user) {
       return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
     }
 
     await connectToMongoose();
     const User = (await import('../../../models/User')).default;
-    const user = await (User.findOne as any)({ email: session.user.email });
+    const user = await sessionUser(session);
     if (!user || !canEditTournaments(user.role)) {
       return NextResponse.json({ success: false, error: 'Admin access required' }, { status: 403 });
     }

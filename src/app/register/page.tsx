@@ -203,10 +203,9 @@ export default function RegisterPage() {
         }
         break;
       case 'email':
-        if (!value.trim()) {
-          newFieldErrors.email = 'Email is required';
-        } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
-          newFieldErrors.email = 'Please enter a valid email address';
+        // optional: only checked when something is typed
+        if (value.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())) {
+          newFieldErrors.email = 'Please enter a valid email address, or leave it empty';
         } else {
           delete newFieldErrors.email;
         }
@@ -263,10 +262,8 @@ export default function RegisterPage() {
       errors.name = 'Name is required';
     }
     
-    if (!formData.email.trim()) {
-      errors.email = 'Email is required';
-    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)) {
-      errors.email = 'Please enter a valid email address';
+    if (formData.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email.trim())) {
+      errors.email = 'Please enter a valid email address, or leave it empty';
     }
     
     if (!formData.mobile.trim()) {
@@ -343,7 +340,7 @@ export default function RegisterPage() {
     try {
       console.log('📝 Submitting registration:', {
         name: formData.name,
-        email: formData.email,
+        email: formData.email.trim(),
         mobile: formData.mobile,
         subscribed: formData.subscribed,
         subscriptionType: formData.subscriptionType,
@@ -474,9 +471,8 @@ export default function RegisterPage() {
           
           <TextField
             margin="normal"
-            required
             fullWidth
-            label="Email"
+            label="Email (optional)"
             type="email"
             name="email"
             value={formData.email}
@@ -485,7 +481,7 @@ export default function RegisterPage() {
               validateField('email', e.target.value);
             }}
             error={!!fieldErrors.email}
-            helperText={fieldErrors.email || "Family members can share the same email address"}
+            helperText={fieldErrors.email || "Optional — you sign in with your mobile number"}
             InputProps={{
               startAdornment: (
                 <InputAdornment position="start">
@@ -493,7 +489,7 @@ export default function RegisterPage() {
                 </InputAdornment>
               ),
             }}
-            placeholder="Enter your email address"
+            placeholder="Leave empty if you don't use email"
           />
           
           <TextField

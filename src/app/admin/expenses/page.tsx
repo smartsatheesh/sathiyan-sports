@@ -47,6 +47,7 @@ import {
   IncomeKind,
   LEGACY_INCOME_CATEGORIES,
   memberCategory,
+  NOT_RECORDED,
   parseBookingCategory,
   parseMemberCategory,
   REGISTRATION_SPORTS,
@@ -85,8 +86,19 @@ interface IncomeSource {
 interface IncomeReceiver {
   name: string;
   fees: number;
+  bookings: number;
   entered: number;
   total: number;
+}
+
+// A fee payment or paid booking nobody is recorded as having received
+interface UnrecordedItem {
+  kind: "fee" | "booking";
+  id: string;
+  title: string;
+  detail: string;
+  amount: number;
+  date: string; // YYYY-MM-DD the money came in
 }
 
 interface Summary {
@@ -96,7 +108,7 @@ interface Summary {
   byCategory: Breakdown[];
   byPerson: Breakdown[];
   byMethod: Breakdown[];
-  income: { fees: number; bookings: number; tournaments: number; other: number; byCategory: Breakdown[]; sources: IncomeSource[]; byReceiver: IncomeReceiver[]; total: number };
+  income: { fees: number; bookings: number; tournaments: number; other: number; byCategory: Breakdown[]; sources: IncomeSource[]; byReceiver: IncomeReceiver[]; unrecorded: UnrecordedItem[]; total: number };
   net: number;
   reserve: { tracked: boolean; opening: number | null; closing: number | null; openingBalance: number; openingMonth: string };
 }
@@ -210,6 +222,8 @@ const KIND_TITLES: Record<IncomeKind, string> = { membership: "Membership fees",
 const numCell = { textAlign: "right" as const, whiteSpace: "nowrap" as const };
 const tallyTableSx = { "& td, & th": { px: 0.75, py: 0.6, "&:first-of-type": { pl: 0 }, "&:last-of-type": { pr: 0 } } };
 const dashOr = (n: number) => (n ? rupees(n) : "–");
+const phoneHide = { display: { xs: "none", sm: "inline" } } as const;
+const phoneOnly = { display: { xs: "inline", sm: "none" } } as const;
 
 // Money in by source, under the same names as the registration form (sport · champion type) and
 // the booking page (sport booking): what the app recorded beside the money-in entries typed
@@ -281,27 +295,48 @@ function IncomeSources({ rows, total, onPick }: { rows: IncomeSource[]; total: n
 }
 
 // Who received the money in: fees taken at the desk plus money-in entries, per person.
-function IncomeReceivers({ rows, onPick }: { rows: IncomeReceiver[]; onPick: (name: string) => void }) {
+// Every rupee of money in against the person who took it: member fees, paid bookings and the
+// entries typed here. The last line is the same figure as "Money in", so the page tallies.
+function IncomeReceivers({ rows, tournaments, unrecorded, onPick, onResolve }: {
+  rows: IncomeReceiver[];
+  tournaments: number; // tournament entries have no receiver
+  unrecorded: UnrecordedItem[];
+  onPick: (name: string) => void;
+  onResolve: () => void;
+}) {
+  const sum = (key: "fees" | "bookings" | "entered" | "total") => rows.reduce((s, r) => s + r[key], 0);
+  const unrecordedTotal = unrecorded.reduce((s, u) => s + u.amount, 0);
   return (
     <Paper variant="outlined" sx={{ p: { xs: 1.5, sm: 2 }, height: "100%" }} data-testid="income-receivers">
       <Typography variant="subtitle2" sx={{ mb: 1 }}>Money in, by who received it</Typography>
-      {rows.length === 0 ? (
+      {rows.length === 0 && !tournaments ? (
         <Typography variant="body2" color="text.secondary">Nothing yet</Typography>
       ) : (
-        <Table size="small" sx={tallyTableSx}>
+        <Box sx={{ overflowX: "auto" }}>
+        {/* five columns: smaller type and shorter headings on a phone so the Total stays on screen */}
+        <Table size="small" sx={{ ...tallyTableSx, "& td, & th": { ...tallyTableSx["& td, & th"], px: { xs: 0.5, sm: 0.75 }, fontSize: { xs: 12, sm: 14 } } }}>
           <TableHead>
             <TableRow>
               <TableCell>Received by</TableCell>
-              <TableCell sx={numCell}>Member fees</TableCell>
-              <TableCell sx={numCell}>Entered here</TableCell>
+              <TableCell sx={numCell}><Box component="span" sx={phoneHide}>Member fees</Box><Box component="span" sx={phoneOnly}>Fees</Box></TableCell>
+              <TableCell sx={numCell}>Bookings</TableCell>
+              <TableCell sx={numCell}>Entered<Box component="span" sx={phoneHide}> here</Box></TableCell>
               <TableCell sx={numCell}>Total</TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
             {rows.map((r) => (
-              <TableRow key={r.name} sx={{ "&:last-of-type td": { borderBottom: 0 } }}>
-                <TableCell>{r.name}</TableCell>
+              <TableRow key={r.name} data-testid={r.name === NOT_RECORDED ? "receiver-not-recorded" : undefined}>
+                <TableCell>
+                  {r.name}
+                  {r.name === NOT_RECORDED && unrecorded.length > 0 && (
+                    <Link component="button" type="button" underline="always" onClick={onResolve} aria-label="Say who received the money that is not recorded" sx={{ display: "block", font: "inherit", fontSize: 12, fontWeight: 600, textAlign: "left" }}>
+                      Who received it?
+                    </Link>
+                  )}
+                </TableCell>
                 <TableCell sx={{ ...numCell, color: r.fees ? "text.primary" : "text.disabled" }}>{dashOr(r.fees)}</TableCell>
+                <TableCell sx={{ ...numCell, color: r.bookings ? "text.primary" : "text.disabled" }}>{dashOr(r.bookings)}</TableCell>
                 <TableCell sx={{ ...numCell, color: r.entered ? "text.primary" : "text.disabled" }}>
                   {r.entered ? (
                     <Link component="button" type="button" underline="always" onClick={() => onPick(r.name)} aria-label={`Show and edit the money-in entries received by ${r.name}`} sx={amountLinkSx}>
@@ -312,13 +347,126 @@ function IncomeReceivers({ rows, onPick }: { rows: IncomeReceiver[]; onPick: (na
                 <TableCell sx={{ ...numCell, fontWeight: 600 }}>{rupees(r.total)}</TableCell>
               </TableRow>
             ))}
+            {tournaments > 0 && (
+              <TableRow>
+                <TableCell colSpan={4}>Tournament entries (no person)</TableCell>
+                <TableCell sx={{ ...numCell, fontWeight: 600 }}>{rupees(tournaments)}</TableCell>
+              </TableRow>
+            )}
+            <TableRow data-testid="receivers-total" sx={{ "& td": { borderBottom: 0, fontWeight: 700 } }}>
+              <TableCell>Money in</TableCell>
+              <TableCell sx={numCell}>{dashOr(sum("fees"))}</TableCell>
+              <TableCell sx={numCell}>{dashOr(sum("bookings"))}</TableCell>
+              <TableCell sx={numCell}>{dashOr(sum("entered"))}</TableCell>
+              <TableCell sx={numCell}>{rupees(sum("total") + tournaments)}</TableCell>
+            </TableRow>
           </TableBody>
         </Table>
+        </Box>
       )}
       <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>
-        Bookings and tournament entries paid through the app are not tied to a person.
+        {unrecorded.length > 0
+          ? `${rupees(unrecordedTotal)} in ${unrecorded.length} payment${unrecorded.length === 1 ? "" : "s"} has nobody named — tap “Who received it?” to see ${unrecorded.length === 1 ? "it" : "them"} and choose the person.`
+          : "A fee or a booking goes to whoever took the money, on the day it came in."}
       </Typography>
     </Paper>
+  );
+}
+
+// The payments behind "Not recorded": each one named, with a person to choose. Only fills in a
+// missing name — a recorded one is changed on the fee board or in the booking editor.
+function UnrecordedDialog({ items, people, fullScreen, onClose, onSaved }: {
+  items: UnrecordedItem[];
+  people: string[];
+  fullScreen: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [choice, setChoice] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const chosen = items.filter((u) => choice[u.id]);
+  const everyone = items.length > 0 && items.every((u) => choice[u.id] === choice[items[0].id]) ? choice[items[0].id] || "" : "";
+
+  const save = async () => {
+    setSaving(true);
+    setError("");
+    try {
+      // one request per person chosen
+      for (const person of Array.from(new Set(chosen.map((u) => choice[u.id])))) {
+        const res = await fetch("/api/admin/expenses/receiver", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ receivedBy: person, items: chosen.filter((u) => choice[u.id] === person).map((u) => ({ kind: u.kind, id: u.id })) }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) throw new Error(data.error || "Could not save. Please try again.");
+      }
+      onSaved();
+    } catch (e: any) {
+      setError(e.message || "Could not save. Please try again.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open onClose={saving ? undefined : onClose} fullWidth maxWidth="sm" fullScreen={fullScreen} data-testid="unrecorded-dialog">
+      <DialogTitle>Who received this money?</DialogTitle>
+      <DialogContent>
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+          These were marked paid without saying who took the money, so they sit under “Not recorded”. Choose the person for each one.
+        </Typography>
+        {error && <Alert severity="error" sx={{ mb: 1.5 }} data-testid="unrecorded-error">{error}</Alert>}
+        {items.length > 1 && (
+          <TextField
+            select
+            fullWidth
+            size="small"
+            label="All of these were received by"
+            value={everyone}
+            onChange={(e) => setChoice(Object.fromEntries(items.map((u) => [u.id, e.target.value])))}
+            inputProps={{ "aria-label": "All of these were received by" }}
+            sx={{ mb: 1.5 }}
+          >
+            {people.map((p) => (
+              <MenuItem key={p} value={p}>{p}</MenuItem>
+            ))}
+          </TextField>
+        )}
+        <Stack divider={<Divider flexItem />} spacing={1.25}>
+          {items.map((u) => (
+            <Stack key={u.id} direction={{ xs: "column", sm: "row" }} spacing={1} alignItems={{ sm: "center" }} data-testid="unrecorded-item">
+              <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Typography variant="body2" fontWeight={700}>{u.title} · {rupees(u.amount)}</Typography>
+                <Typography variant="caption" color="text.secondary" component="div">
+                  {u.detail} · money in on {new Date(`${u.date}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                </Typography>
+              </Box>
+              <TextField
+                select
+                size="small"
+                label="Received by"
+                value={choice[u.id] || ""}
+                onChange={(e) => setChoice((c) => ({ ...c, [u.id]: e.target.value }))}
+                inputProps={{ "aria-label": `Received by, ${u.title}` }}
+                sx={{ minWidth: 150 }}
+              >
+                {people.map((p) => (
+                  <MenuItem key={p} value={p}>{p}</MenuItem>
+                ))}
+              </TextField>
+            </Stack>
+          ))}
+        </Stack>
+      </DialogContent>
+      <DialogActions sx={{ px: 3, pb: 2 }}>
+        <Button onClick={onClose} disabled={saving}>Close</Button>
+        <Button variant="contained" onClick={save} disabled={saving || chosen.length === 0}>
+          {saving ? "Saving…" : chosen.length > 0 ? `Save ${chosen.length}` : "Save"}
+        </Button>
+      </DialogActions>
+    </Dialog>
   );
 }
 
@@ -394,6 +542,7 @@ export default function MoneyPage() {
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<Partial<Entry> | null>(null);
+  const [resolving, setResolving] = useState(false); // the "Who received it?" dialog
   // The entries list: all, only money in or only expenses — or the entries behind one tally line
   const [show, setShow] = useState<"all" | EntryType>("all");
   const [pick, setPick] = useState<EntryPick | null>(null);
@@ -600,7 +749,13 @@ export default function MoneyPage() {
               <InVsOut income={summary.income.total} spent={summary.total} />
             </Grid>
             <Grid item xs={12} sm={7}>
-              <IncomeReceivers rows={summary.income.byReceiver} onPick={(name) => showEntries({ type: "income", by: "person", name })} />
+              <IncomeReceivers
+                rows={summary.income.byReceiver}
+                tournaments={summary.income.tournaments}
+                unrecorded={summary.income.unrecorded || []}
+                onPick={(name) => showEntries({ type: "income", by: "person", name })}
+                onResolve={() => setResolving(true)}
+              />
             </Grid>
             <Grid item xs={12}>
               <IncomeSources rows={summary.income.sources} total={summary.income.total} onPick={(name) => showEntries({ type: "income", by: "category", name })} />
@@ -730,6 +885,18 @@ export default function MoneyPage() {
           onClose={() => setEditing(null)}
           onSaved={() => {
             setEditing(null);
+            load();
+          }}
+        />
+      )}
+      {resolving && summary && (
+        <UnrecordedDialog
+          items={summary.income.unrecorded || []}
+          people={settings.expenses.people}
+          fullScreen={fullScreen}
+          onClose={() => setResolving(false)}
+          onSaved={() => {
+            setResolving(false);
             load();
           }}
         />
@@ -948,8 +1115,10 @@ function EntryDialog({
               <Typography variant="caption" color={chosen ? "success.main" : "text.secondary"} component="div" sx={{ mt: 1, fontWeight: chosen ? 700 : 400 }} data-testid="chosen-category">
                 {chosen ? `Saved as: ${chosen}` : kind === "membership" ? "Choose the sport and champion type, as on the registration form" : kind === "booking" ? "Choose what was booked, as on the booking page" : "Choose a category"}
               </Typography>
-              <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.5 }}>
-                Fees, bookings and tournament entries recorded in the app are counted by themselves — add here only money that isn&apos;t in the app (walk-in cash, a sponsor, reserve money…).
+              <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.5 }} data-testid="counted-hint">
+                {kind === "booking"
+                  ? "A booking that is in the bookings list is counted by itself once it is marked Paid — typing it here as well counts it twice. Add here only play that has no booking (walk-in hourly play)."
+                  : "Fees, bookings and tournament entries recorded in the app are counted by themselves — add here only money that isn't in the app (walk-in cash, a sponsor, reserve money…)."}
               </Typography>
             </Box>
           ) : (

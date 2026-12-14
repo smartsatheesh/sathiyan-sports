@@ -12,6 +12,8 @@ import { ASSIGNABLE_ROLES, isOwner } from "@/app/lib/roles";
 import { dobError } from "@/app/lib/age";
 import { normalizeSlots } from "@/app/lib/memberSlots";
 import { getISTTodayStart } from "@/app/lib/istDate";
+import { accountReceiver } from "@/app/lib/categories";
+import { isDefaultClub } from "@/app/lib/clubs";
 
 // Longest note the owner can keep on a member (Users → edit → Comments)
 const COMMENTS_MAX = 1000;
@@ -62,6 +64,11 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
     const owner = await (User.findById as any)(userId).select("club").lean();
     const siteSettings = await getClubSettings(clubOf(owner));
     const body = await req.json();
+    // A fee this edit marks as paid was taken by whoever is saving (Sathiyan: their name on the Money list)
+    const feeReceiver = async () => {
+      const adminName = String((await getServerSession(authOptions))?.user?.name || "").trim();
+      return isDefaultClub(clubOf(owner)) ? accountReceiver(adminName, siteSettings.expenses.people) : adminName;
+    };
 
     if (!userId) {
       return NextResponse.json(
@@ -542,11 +549,12 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
             ? rawPaymentMethod.charAt(0).toUpperCase() + rawPaymentMethod.slice(1).toLowerCase()
             : undefined;
 
+          const savedBy = await feeReceiver();
           const subscriptionData = {
             userId: user._id,
             champId: updateData.champId || user.champId,
             userName: updateData.name || user.name,
-            userEmail: updateData.email || user.email,
+            userEmail: updateData.email || user.email || "not-provided",
             userMobile: updateData.mobile || user.mobile,
             subscriptionType: subscriptionType,
             amount: subscriptionAmount,
@@ -558,6 +566,8 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
             lastPaymentDate: subscriptionPaymentStatus === 'Paid' ? 
               (updateData.paymentCompletedDate || currentUser.paymentCompletedDate || new Date()) : null,
             paymentStatus: subscriptionPaymentStatus,
+            // a fee marked paid here was taken by whoever saved the member, never "Not recorded"
+            ...(subscriptionPaymentStatus === 'Paid' && savedBy && { receivedBy: savedBy }),
             ...(normalizedPaymentMethod && { paymentMethod: normalizedPaymentMethod }),
             transactionId: updateData.transactionId || currentUser.transactionId,
             status: 'active',
@@ -637,14 +647,22 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
             console.log(`💰 Recalculated subscription amount for ${user.name}: ₹${existingSubscription.amount} → ₹${updatedAmount}`);
           }
 
+          // An unpaid entry that this edit marks as paid: record when and by whom, so the Money
+          // page counts it and it is never "Not recorded"
+          const becamePaid = !recorded && subscriptionPaymentStatus === 'Paid';
+          const savedBy = becamePaid && !existingSubscription.receivedBy ? await feeReceiver() : "";
           const updateSubscriptionData = {
             champId: updateData.champId || user.champId,
             userName: updateData.name || user.name,
-            userEmail: updateData.email || user.email,
+            userEmail: updateData.email || user.email || "not-provided",
             userMobile: updateData.mobile || user.mobile,
             subscriptionType: subscriptionType,
             amount: updatedAmount, // Include the recalculated amount
             paymentStatus: subscriptionPaymentStatus,
+            ...(savedBy && { receivedBy: savedBy }),
+            ...(becamePaid && !existingSubscription.lastPaymentDate && {
+              lastPaymentDate: updateData.paymentCompletedDate || currentUser.paymentCompletedDate || new Date(),
+            }),
             lastPaidDate: subscriptionPaymentStatus === 'Paid' ? 
               (updateData.paymentCompletedDate || currentUser.paymentCompletedDate || existingSubscription.lastPaidDate) : 
               existingSubscription.lastPaidDate,
@@ -833,12 +851,11 @@ export async function DELETE(req: NextRequest, { params }: { params: { userId: s
 
     // Delete all bookings associated with this user
     // We'll match by email and phone to catch all bookings
-    const deletedBookings = await (Booking.deleteMany as any)({
-      $or: [
-        { customerEmail: user.email },
-        { customerPhone: user.phone || user.mobile },
-      ]
-    });
+    // (only real values: an empty email would match every walk-in booking)
+    const theirs: any[] = [];
+    if (String(user.email || "").trim()) theirs.push({ customerEmail: user.email });
+    if (String(user.phone || user.mobile || "").trim()) theirs.push({ customerPhone: user.phone || user.mobile });
+    const deletedBookings = theirs.length > 0 ? await (Booking.deleteMany as any)({ $or: theirs }) : { deletedCount: 0 };
 
     // Delete the user
     await (User.findByIdAndDelete as any)(userId);

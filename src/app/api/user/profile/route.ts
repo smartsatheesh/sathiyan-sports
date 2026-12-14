@@ -61,19 +61,22 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
     }
 
-    const { name, email, mobile } = await request.json();
+    const body = await request.json();
+    const { name, mobile } = body;
+    // Email is optional (members sign in with their mobile number)
+    const email = String(body.email || "").trim().toLowerCase();
 
     // Validation
-    if (!name || !email || !mobile) {
+    if (!name || !mobile) {
       return NextResponse.json(
-        { message: "Name, email, and mobile are required" },
+        { message: "Name and mobile are required" },
         { status: 400 }
       );
     }
 
     // Validate email format
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
+    if (email && !emailRegex.test(email)) {
       return NextResponse.json(
         { message: "Invalid email format" },
         { status: 400 }
@@ -97,7 +100,7 @@ export async function PUT(request: NextRequest) {
         { _id: { $ne: session.user.id } },
         {
           $or: [
-            { email: email },
+            ...(email ? [{ email: email }] : []), // an empty email is nobody's
             { mobile: mobile }
           ]
         }
@@ -105,7 +108,7 @@ export async function PUT(request: NextRequest) {
     });
 
     if (existingUser) {
-      if (existingUser.email === email) {
+      if (email && existingUser.email === email) {
         return NextResponse.json(
           { message: "Email already exists" },
           { status: 400 }

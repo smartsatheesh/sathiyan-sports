@@ -88,8 +88,15 @@ const bookingSchema = new mongoose.Schema({
   specialRequirements: {
     type: String,
   },
+  // Who took the money: a name from Settings → Money → people (as on a member fee)
   receivedBy: {
     type: String,
+  },
+  // The day the money came in (IST day start). Set when the booking is marked paid; the Money
+  // page counts the booking on this day. Bookings paid before the field existed have none and
+  // count on their play date.
+  paidOn: {
+    type: Date,
   },
   notes: {
     type: String,

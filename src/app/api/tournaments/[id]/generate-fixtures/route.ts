@@ -9,6 +9,7 @@ import { buildKnockoutBracket, BracketTeam } from '../../../../lib/bracket';
 import { buildKnockoutAfterLeague, buildRoundRobin, qualifierCount } from '../../../../lib/league';
 import Tournament from '../../../../models/Tournament';
 import { sportRules } from '../../../../lib/tournamentSports';
+import { sessionUser } from '@/app/lib/roles.server';
 
 export async function POST(
   request: NextRequest,
@@ -16,13 +17,13 @@ export async function POST(
 ) {
   try {
     const session = await getServerSession(authOptions);
-    if (!session?.user?.email) {
+    if (!session?.user) {
       return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
     }
 
     await connectToMongoose();
     const User = (await import('../../../../models/User')).default;
-    const user = await (User.findOne as any)({ email: session.user.email });
+    const user = await sessionUser(session);
     if (!user || !canEditTournaments(user.role)) {
       return NextResponse.json({ success: false, error: 'Admin access required' }, { status: 403 });
     }

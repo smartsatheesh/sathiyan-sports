@@ -6,6 +6,7 @@ import Player from '../../../models/Player';
 import Match from '../../../models/Match';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../lib/authConfig';
+import { sessionUser } from '@/app/lib/roles.server';
 
 export async function GET(
   request: NextRequest,
@@ -79,7 +80,7 @@ export async function PUT(
 
     await connectToMongoose();
     const User = (await import('../../../models/User')).default;
-    const user = await (User.findOne as any)({ email: session.user.email });
+    const user = await sessionUser(session);
     
     if (!user || !canEditTournaments(user.role)) {
       return NextResponse.json(
@@ -146,7 +147,7 @@ export async function DELETE(
   try {
     const session = await getServerSession(authOptions);
     
-    if (!session?.user?.email) {
+    if (!session?.user) {
       return NextResponse.json(
         { success: false, error: 'Authentication required' },
         { status: 401 }
@@ -155,7 +156,7 @@ export async function DELETE(
 
     await connectToMongoose();
     const User = (await import('../../../models/User')).default;
-    const user = await (User.findOne as any)({ email: session.user.email });
+    const user = await sessionUser(session);
     
     if (!user || !canEditTournaments(user.role)) {
       return NextResponse.json(

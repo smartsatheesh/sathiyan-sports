@@ -4,6 +4,7 @@ import Tournament from '../../../../models/Tournament';
 import Player from '../../../../models/Player';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../lib/authConfig';
+import { sessionUser } from '@/app/lib/roles.server';
 
 export async function POST(
   request: NextRequest,
@@ -12,7 +13,7 @@ export async function POST(
   try {
     const session = await getServerSession(authOptions);
     
-    if (!session?.user?.email) {
+    if (!session?.user) {
       return NextResponse.json(
         { success: false, error: 'Authentication required' },
         { status: 401 }
@@ -21,7 +22,7 @@ export async function POST(
 
     await connectToMongoose();
     const User = (await import('../../../../models/User')).default;
-    const user = await (User.findOne as any)({ email: session.user.email });
+    const user = await sessionUser(session);
     
     if (!user) {
       return NextResponse.json(

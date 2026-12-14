@@ -20,10 +20,11 @@ export async function GET(request: NextRequest) {
     // Find bookings for the current user
     // Assuming the Booking model has a userId field
     const bookings = await (Booking.find as any)({ 
+      // an empty email or mobile must never match other people's bookings
       $or: [
         { userId: session.user.id },
-        { customerEmail: session.user.email },
-        { customerPhone: session.user.mobile }
+        ...(session.user.email ? [{ customerEmail: session.user.email }] : []),
+        ...(session.user.mobile ? [{ customerPhone: session.user.mobile }] : []),
       ]
     }).sort({ createdAt: -1 }).lean();
 

@@ -96,7 +96,7 @@ export default function AttendancePage() {
 
   // Check user session and load profile
   useEffect(() => {
-    if (status === 'authenticated' && session?.user?.email) {
+    if (status === 'authenticated' && session?.user) {
       loadUserProfile();
       checkTodayAttendance();
     }

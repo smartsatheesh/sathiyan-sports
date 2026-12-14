@@ -5,6 +5,7 @@ import Match from '../../../../../models/Match';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../../lib/authConfig';
 import { seedKnockoutFromLeague } from '../../../../../lib/leagueSeeding.server';
+import { sessionUser } from '@/app/lib/roles.server';
 
 /** Fixture details only the owner may change; everything else on a match is the score sheet. */
 const FIXTURE_FIELDS = ['round', 'matchNumber', 'player1Name', 'player2Name', 'player1Partner', 'player2Partner', 'courtNumber', 'scheduledTime'];
@@ -61,7 +62,7 @@ export async function PUT(
     // ---------------------------------------------------------
     const session = await getServerSession(authOptions);
 
-    if (!session?.user?.email) {
+    if (!session?.user) {
       return NextResponse.json(
         {
           success: false,
@@ -81,9 +82,7 @@ export async function PUT(
     // ---------------------------------------------------------
     const User = (await import('../../../../../models/User')).default;
 
-    const user = await (User.findOne as any)({
-      email: session.user.email
-    });
+    const user = await sessionUser(session);
 
     if (!user || !canScoreMatches(user.role)) {
       return NextResponse.json(
@@ -397,7 +396,7 @@ export async function DELETE(
   try {
     const session = await getServerSession(authOptions);
     
-    if (!session?.user?.email) {
+    if (!session?.user) {
       return NextResponse.json(
         { success: false, error: 'Authentication required' },
         { status: 401 }
@@ -406,7 +405,7 @@ export async function DELETE(
 
     await connectToMongoose();
     const User = (await import('../../../../../models/User')).default;
-    const user = await (User.findOne as any)({ email: session.user.email });
+    const user = await sessionUser(session);
     
     if (!user || !canEditTournaments(user.role)) {
       return NextResponse.json(

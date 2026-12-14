@@ -83,3 +83,12 @@ export function receiverFor(name: string | null | undefined, people: string[]): 
 export function defaultReceiver(name: string | null | undefined, people: string[]): string {
   return receiverFor(name, people) || (people.includes(STAFF_RECEIVER) ? STAFF_RECEIVER : "");
 }
+
+/**
+ * Who received money that a signed-in account took without naming anyone (a fee marked paid at
+ * desk registration, a UPI payment confirmed, a booking ticked as paid): the account's own name on
+ * the list, else "Staff", else the account name — so nothing is left "Not recorded".
+ */
+export function accountReceiver(name: string | null | undefined, people: string[]): string {
+  return defaultReceiver(name, people) || String(name || "").trim();
+}

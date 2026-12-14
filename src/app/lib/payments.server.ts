@@ -5,7 +5,9 @@ import Subscription from "@/app/models/Subscription";
 import Player from "@/app/models/Player";
 import Tournament from "@/app/models/Tournament";
 import { findBlockingConflicts } from "@/app/lib/bookingConflicts";
-import { getISTDayStart } from "@/app/lib/istDate";
+import { getISTDayStart, getISTTodayStart } from "@/app/lib/istDate";
+import { getClubSettings } from "@/app/lib/clubs.server";
+import { accountReceiver } from "@/app/lib/categories";
 import { normalizeUtr, isValidUtr } from "@/app/lib/upi";
 import { syncUserFeeStatus } from "@/app/lib/feeStatus.server";
 import { DEFAULT_CLUB } from "@/app/lib/clubs";
@@ -146,9 +148,13 @@ export async function decidePayment(paymentId: string, action: "confirm" | "reje
           throw new PaymentError(`Slot${where} is now taken by another confirmed booking. Reject or contact the customer.`, 409);
         }
       }
+      // the money came in today, to whoever confirmed it (bookings are Sathiyan's)
+      const receiver = accountReceiver(adminName, (await getClubSettings(DEFAULT_CLUB)).expenses.people);
       for (const b of group) {
         b.paymentStatus = "completed";
         b.bookingStatus = "confirmed";
+        b.paidOn = getISTTodayStart();
+        if (!b.receivedBy && receiver) b.receivedBy = receiver;
         b.updatedAt = new Date();
         await b.save();
       }
@@ -161,6 +167,11 @@ export async function decidePayment(paymentId: string, action: "confirm" | "reje
       sub.paymentMethod = "UPI";
       sub.transactionId = payment.utr;
       sub.lastPaymentDate = new Date();
+      // whoever confirms the UPI payment received it, so the fee is never "Not recorded"
+      if (!sub.receivedBy) {
+        const club = sub.club || DEFAULT_CLUB;
+        sub.receivedBy = club === DEFAULT_CLUB ? accountReceiver(adminName, (await getClubSettings(club)).expenses.people) : adminName;
+      }
       await sub.save();
       await (Subscription.updateMany as any)(
         { userId: sub.userId, _id: { $ne: sub._id }, status: "active", endDate: { $lte: sub.startDate } },

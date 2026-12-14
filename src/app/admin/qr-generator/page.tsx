@@ -238,7 +238,7 @@ export default function QRGeneratorPage() {
   const filteredUsers = users.filter(user =>
     user.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
     user.champId.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    user.email.toLowerCase().includes(searchTerm.toLowerCase())
+    (user.email || '').toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   useEffect(() => {

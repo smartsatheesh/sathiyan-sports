@@ -46,7 +46,8 @@ import {
   Tooltip,
 } from "@mui/material";
 import { format, startOfMonth, endOfMonth, isWithinInterval, startOfDay, endOfDay, addDays } from "date-fns";
-import { BOOKING_SPORTS } from "../../lib/categories";
+import { BOOKING_SPORTS, defaultReceiver } from "../../lib/categories";
+import { BOOKING_PAY_METHODS, isPaidBooking, payMethodValue } from "../../lib/bookingPayment";
 import { slotsOverlap } from "../../lib/memberSlots";
 import MemberSlotSelect from "../../components/MemberSlotSelect";
 import {
@@ -155,6 +156,7 @@ interface Booking {
   createdAt: string;
   receivedBy?: string;
   paymentMethod?: string;
+  paidOn?: string; // the day the money came in
   notes?: string;
   updatedAt?: string;
   nextDayDate?: string;
@@ -267,13 +269,16 @@ export default function AdminDashboard() {
     timeSlots: [] as string[],
     bookingStatus: '',
     paymentStatus: '',
-    totalAmount: 0,
+    totalAmount: '', // kept as typed, so clearing the field never saves ₹0
     receivedBy: '',
     paymentMethod: '',
+    paidOn: '',
     notes: '',
     cancellationReason: '',
     isCancelling: false
   });
+  const [editBookingError, setEditBookingError] = useState('');
+  const [savingBooking, setSavingBooking] = useState(false);
   const [availableSlots, setAvailableSlots] = useState<string[]>([]);
   
   // User filtering states
@@ -969,36 +974,64 @@ export default function AdminDashboard() {
       timeSlots: normalizedTimeSlots,
       bookingStatus: booking.bookingStatus || '',
       paymentStatus: booking.paymentStatus === 'completed' ? 'paid' : (booking.paymentStatus || ''),
-      totalAmount: booking.totalAmount || 0,
+      totalAmount: String(booking.totalAmount ?? ''),
       receivedBy: booking.receivedBy || '',
-      paymentMethod: booking.paymentMethod || '',
+      paymentMethod: payMethodValue(booking.paymentMethod),
+      // a booking paid before the money date was kept counts on its play date
+      paidOn: isPaidBooking(booking.paymentStatus) ? formatDateForInput(booking.paidOn || booking.date) : '',
       notes: booking.notes || '',
       cancellationReason: '',
       isCancelling: false
     });
+    setEditBookingError('');
     setBookingEditOpen(true);
   };
 
-  const handleSaveBooking = async () => {
-    if (!editingBooking) return;
+  // Marking a booking paid in the dialog: the money came in today, to whoever is signed in — both can be changed
+  const setEditPaymentStatus = (paymentStatus: string) => {
+    setEditForm(prev => ({
+      ...prev,
+      paymentStatus,
+      ...(isPaidBooking(paymentStatus) && {
+        paidOn: prev.paidOn || todayIST(),
+        receivedBy: prev.receivedBy || defaultReceiver(session?.user?.name, siteSettings.expenses.people),
+      }),
+    }));
+  };
 
+  const handleSaveBooking = async () => {
+    if (!editingBooking || savingBooking) return;
+    setEditBookingError('');
+
+    if (isAdmin) {
+      const amount = Number(editForm.totalAmount);
+      if (editForm.totalAmount.trim() === '' || !Number.isFinite(amount) || amount < 0) {
+        setEditBookingError('Enter the amount as a number, 0 or more');
+        return;
+      }
+    }
+
+    setSavingBooking(true);
     try {
       const normalizedSport = editForm.sport || editingBooking.sport;
-      const normalizedTimeSlots = editForm.timeSlots.length > 0
-        ? editForm.timeSlots
-        : (normalizedSport === 'Cricket' ? [CRICKET_DEFAULT_SLOT] : []);
-
-      const normalizedPaymentStatus = editForm.paymentStatus || editingBooking.paymentStatus || 'pending';
-      const normalizedBookingStatus = editForm.bookingStatus || editingBooking.bookingStatus || 'confirmed';
-
+      // Only what the dialog shows is sent. An empty choice ("Not set", "Not recorded") is sent
+      // as '' and means exactly that — the server never fails a save over it.
       const updateData = {
-        ...editForm,
+        customerName: editForm.customerName,
         sport: normalizedSport,
-        court: normalizedSport === 'Shuttle Badminton' ? (editForm.court || undefined) : undefined,
-        timeSlots: normalizedTimeSlots,
-        paymentStatus: normalizedPaymentStatus,
-        bookingStatus: normalizedBookingStatus,
-        updatedAt: new Date().toISOString()
+        ...(normalizedSport === 'Shuttle Badminton' && editForm.court && { court: editForm.court }),
+        date: editForm.date,
+        timeSlots: editForm.timeSlots,
+        bookingStatus: editForm.bookingStatus || editingBooking.bookingStatus || 'confirmed',
+        notes: editForm.notes,
+        ...(editForm.bookingStatus === 'cancelled' && editForm.cancellationReason.trim() && { cancellationReason: editForm.cancellationReason }),
+        ...(isAdmin && {
+          totalAmount: Number(editForm.totalAmount),
+          paymentStatus: editForm.paymentStatus || editingBooking.paymentStatus || 'pending',
+          paymentMethod: editForm.paymentMethod,
+          receivedBy: editForm.receivedBy,
+          paidOn: editForm.paidOn,
+        }),
       };
 
       const response = await fetch(`/api/admin/bookings/${editingBooking._id}`, {
@@ -1007,19 +1040,23 @@ export default function AdminDashboard() {
         body: JSON.stringify(updateData)
       });
 
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
 
       if (response.ok && data.success) {
         setAlert({ type: "success", message: "Booking updated successfully" });
         setBookingEditOpen(false);
         setEditingBooking(null);
         fetchData(); // Refresh the data
+        setTimeout(() => setAlert(null), 3000);
       } else {
-        throw new Error(data.message || 'Failed to update booking');
+        throw new Error(data.message || data.error || 'The booking could not be saved. Please try again.');
       }
     } catch (error) {
       console.error('Error saving booking:', error);
-      setAlert({ type: "error", message: `Failed to save booking: ${error instanceof Error ? error.message : 'Unknown error'}` });
+      // shown inside the dialog: the page alert sits behind it
+      setEditBookingError(error instanceof Error ? error.message : 'The booking could not be saved. Please try again.');
+    } finally {
+      setSavingBooking(false);
     }
   };
 
@@ -1517,7 +1554,17 @@ export default function AdminDashboard() {
                         size="small"
                       />
                     </TableCell>
-                    {isAdmin && <TableCell>₹{booking.totalAmount}</TableCell>}
+                    {isAdmin && (
+                      <TableCell>
+                        ₹{booking.totalAmount}
+                        {/* who took the money of a paid booking */}
+                        {isPaidBooking(booking.paymentStatus) && booking.receivedBy && (
+                          <Typography variant="caption" color="text.secondary" display="block" sx={{ whiteSpace: 'nowrap' }}>
+                            to {booking.receivedBy}
+                          </Typography>
+                        )}
+                      </TableCell>
+                    )}
                     <TableCell>
                       <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap' }}>
                         {/* Verify Button - Show for confirmed bookings that are not marked paid */}
@@ -2850,6 +2897,9 @@ export default function AdminDashboard() {
       <Dialog open={bookingEditOpen} onClose={() => setBookingEditOpen(false)} maxWidth="md" fullWidth>
         <DialogTitle>Edit Booking</DialogTitle>
         <DialogContent>
+          {editBookingError && (
+            <Alert severity="error" sx={{ mb: 1 }} data-testid="edit-booking-error">{editBookingError}</Alert>
+          )}
           <Grid container spacing={2} sx={{ mt: 1 }}>
             <Grid item xs={12} md={6}>
               <TextField
@@ -2880,6 +2930,7 @@ export default function AdminDashboard() {
                   <MenuItem value="Cricket">Cricket</MenuItem>
                   <MenuItem value="Football">Football</MenuItem>
                   <MenuItem value="Shuttle Badminton">Shuttle Badminton</MenuItem>
+                  <MenuItem value="Cricket Nets">Cricket Nets</MenuItem>
                   <MenuItem value="Functions and Events">Functions and Events</MenuItem>
                   <MenuItem value="Body Zorb">Body Zorb</MenuItem>
                 </Select>
@@ -2932,9 +2983,11 @@ export default function AdminDashboard() {
               <TextField
                 fullWidth
                 type="number"
-                label="Total Amount"
+                label="Total Amount (₹)"
                 value={editForm.totalAmount}
-                onChange={(e) => setEditForm(prev => ({ ...prev, totalAmount: Number(e.target.value) }))}
+                onChange={(e) => { setEditBookingError(''); setEditForm(prev => ({ ...prev, totalAmount: e.target.value })); }}
+                helperText="Change it to the price agreed with the customer"
+                inputProps={{ min: 0, inputMode: 'numeric', 'aria-label': 'Total Amount' }}
               />
             </Grid>
             )}
@@ -2945,6 +2998,7 @@ export default function AdminDashboard() {
                   value={editForm.bookingStatus}
                   label="Booking Status"
                   onChange={(e) => setEditForm(prev => ({ ...prev, bookingStatus: e.target.value }))}
+                  inputProps={{ 'aria-label': 'Booking Status' }}
                 >
                   <MenuItem value="pending">Pending</MenuItem>
                   <MenuItem value="confirmed">Confirmed</MenuItem>
@@ -2960,7 +3014,8 @@ export default function AdminDashboard() {
                 <Select
                   value={editForm.paymentStatus}
                   label="Payment Status"
-                  onChange={(e) => setEditForm(prev => ({ ...prev, paymentStatus: e.target.value }))}
+                  onChange={(e) => setEditPaymentStatus(e.target.value)}
+                  inputProps={{ 'aria-label': 'Payment Status' }}
                 >
                   <MenuItem value="pending">Pending</MenuItem>
                   <MenuItem value="paid">Paid</MenuItem>
@@ -2970,24 +3025,66 @@ export default function AdminDashboard() {
               </FormControl>
             </Grid>
             )}
+            {/* Who took the money, how and when: a paid booking is counted on the Money page from these */}
             {isAdmin && (
             <Grid item xs={12} md={6}>
               <TextField
+                select
                 fullWidth
                 label="Received By"
+                helperText="Who took the money"
                 value={editForm.receivedBy}
                 onChange={(e) => setEditForm(prev => ({ ...prev, receivedBy: e.target.value }))}
-              />
+                SelectProps={{ displayEmpty: true }}
+                InputLabelProps={{ shrink: true }}
+                inputProps={{ 'aria-label': 'Received By' }}
+              >
+                <MenuItem value=""><em>Not recorded</em></MenuItem>
+                {(editForm.receivedBy && !siteSettings.expenses.people.includes(editForm.receivedBy)
+                  ? [...siteSettings.expenses.people, editForm.receivedBy]
+                  : siteSettings.expenses.people
+                ).map((p) => (
+                  <MenuItem key={p} value={p}>{p}</MenuItem>
+                ))}
+              </TextField>
             </Grid>
             )}
+            {isAdmin && (
             <Grid item xs={12} md={6}>
               <TextField
+                select
                 fullWidth
                 label="Payment Method"
                 value={editForm.paymentMethod}
                 onChange={(e) => setEditForm(prev => ({ ...prev, paymentMethod: e.target.value }))}
+                SelectProps={{ displayEmpty: true }}
+                InputLabelProps={{ shrink: true }}
+                inputProps={{ 'aria-label': 'Payment Method' }}
+              >
+                <MenuItem value=""><em>Not set</em></MenuItem>
+                {BOOKING_PAY_METHODS.map((m) => (
+                  <MenuItem key={m.value} value={m.value}>{m.label}</MenuItem>
+                ))}
+                {editForm.paymentMethod && !BOOKING_PAY_METHODS.some((m) => m.value === editForm.paymentMethod) && (
+                  <MenuItem value={editForm.paymentMethod}>{editForm.paymentMethod}</MenuItem>
+                )}
+              </TextField>
+            </Grid>
+            )}
+            {isAdmin && isPaidBooking(editForm.paymentStatus) && (
+            <Grid item xs={12} md={6}>
+              <TextField
+                fullWidth
+                type="date"
+                label="Money received on"
+                helperText="The Money page counts this booking on this day"
+                value={editForm.paidOn}
+                onChange={(e) => setEditForm(prev => ({ ...prev, paidOn: e.target.value }))}
+                InputLabelProps={{ shrink: true }}
+                inputProps={{ 'aria-label': 'Money received on' }}
               />
             </Grid>
+            )}
             <Grid item xs={12}>
               <TextField
                 fullWidth
@@ -3014,15 +3111,16 @@ export default function AdminDashboard() {
           </Grid>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setBookingEditOpen(false)}>
+          <Button onClick={() => setBookingEditOpen(false)} disabled={savingBooking}>
             Cancel
           </Button>
           <Button 
             onClick={handleSaveBooking} 
             variant="contained"
+            disabled={savingBooking}
             color={editForm.bookingStatus === 'cancelled' ? 'error' : 'primary'}
           >
-            {editForm.bookingStatus === 'cancelled' ? 'Save & Cancel Booking' : 'Save Changes'}
+            {savingBooking ? 'Saving…' : editForm.bookingStatus === 'cancelled' ? 'Save & Cancel Booking' : 'Save Changes'}
           </Button>
         </DialogActions>
       </Dialog>

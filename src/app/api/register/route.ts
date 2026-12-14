@@ -11,6 +11,7 @@ import { DEFAULT_CLUB, isClubAdmin, isDefaultClub } from "@/app/lib/clubs";
 import { calculateMembershipPrice, programFor } from "@/app/lib/pricing";
 import { dobError } from "@/app/lib/age";
 import { normalizeSlots } from "@/app/lib/memberSlots";
+import { accountReceiver } from "@/app/lib/categories";
 
 // Utility function to normalize time slot formats
 function normalizeTimeSlot(timeSlot: string): string {
@@ -39,9 +40,9 @@ export async function POST(req: Request) {
     if (!(await clubExists(club))) {
       return NextResponse.json({ success: false, message: "Please choose a club" }, { status: 400 });
     }
+    // Email is optional: members sign in with their mobile number and hear from the club on WhatsApp
     const requiredFields = [
       "name",
-      "email",
       "mobile",
       "gender", 
       "champType",
@@ -69,6 +70,14 @@ export async function POST(req: Request) {
     }
     
     console.log('✅ All required fields validated');
+
+    const email = String(body.email || "").trim().toLowerCase();
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return NextResponse.json(
+        { success: false, message: "Please enter a valid email address, or leave it empty" },
+        { status: 400 }
+      );
+    }
 
     // Training time: any number of 30-minute slots, stored as ranges ("05:00 PM - 06:30 PM")
     if (body.preferredTimeSlot) {
@@ -120,6 +129,12 @@ export async function POST(req: Request) {
     const subscriptionAmount = isAdmin && Number.isFinite(adminAmount) && adminAmount >= 0
       ? adminAmount
       : calculateMembershipPrice(settings, body);
+    // Who took the money when the desk marks the fee paid (Sathiyan: a name on the Money list)
+    const deskReceiver = !markPaid
+      ? ""
+      : isDefaultClub(club)
+        ? accountReceiver(session?.user?.name, settings.expenses.people)
+        : String(session?.user?.name || "").trim();
 
     // Hash password
     const hashedPassword = await bcrypt.hash(body.password, 12);
@@ -141,7 +156,7 @@ export async function POST(req: Request) {
       champId,
       ...(!isDefaultClub(club) && { club }),
       name: body.name,
-      email: body.email,
+      email,
       mobile: body.mobile,
       password: hashedPassword,
       gender: body.gender,
@@ -256,7 +271,7 @@ export async function POST(req: Request) {
           ...(!isDefaultClub(club) && { club }),
           champId: user.champId,
           userName: user.name,
-          userEmail: user.email,
+          userEmail: user.email || "not-provided",
           userMobile: user.mobile,
           subscriptionType: body.subscriptionType,
           amount: subscriptionAmount,
@@ -266,6 +281,11 @@ export async function POST(req: Request) {
           endDate: endDate,
           nextDueDate: nextDueDate,
           lastPaymentDate: paymentStatus === 'Paid' ? startDate : null,
+          // a fee marked paid at the desk was taken by whoever registered the member
+          ...(paymentStatus === 'Paid' && deskReceiver && {
+            receivedBy: deskReceiver,
+            notes: `Paid at registration, recorded by ${session?.user?.name || deskReceiver}`,
+          }),
           paymentStatus: paymentStatus,
           status: 'active',
           preferredSport: body.preferredSport,
@@ -308,8 +328,8 @@ export async function POST(req: Request) {
     
     console.log('✅ User registration successful:', user.champId);
 
-    // Send welcome email (async, don't wait for it)
-    emailService.sendWelcomeEmail(user.email, user.name).catch((error) => {
+    // Send welcome email (async, don't wait for it) — only when the member gave an address
+    if (user.email) emailService.sendWelcomeEmail(user.email, user.name).catch((error) => {
       console.warn('Failed to send welcome email:', error);
     });
 

@@ -3,18 +3,19 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "../../../lib/authConfig";
 import { connectToMongoose } from "@/app/server/mongodb";
 import User from "@/app/models/User";
+import { sessionUser } from '@/app/lib/roles.server';
 
 export async function GET(request: NextRequest) {
   try {
     // Check authentication and admin access
     const session = await getServerSession(authOptions);
-    if (!session?.user?.email) {
+    if (!session?.user) {
       return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
     }
 
     // Check if user is admin or coach
     await connectToMongoose();
-    const adminUser = await (User as any).findOne({ email: session.user.email });
+    const adminUser = await sessionUser(session);
     if (!adminUser || (adminUser.role !== 'admin' && adminUser.role !== 'coach')) {
       return NextResponse.json({ message: 'Admin or Coach access required' }, { status: 403 });
     }

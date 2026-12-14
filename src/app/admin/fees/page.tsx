@@ -321,12 +321,22 @@ export default function AdminFeesPage() {
   }, [load]);
 
   // Filters use the member's registration exactly: Champion Type and Preferred Sport, as in
-  // Admin → Users. Received by is whoever took the member's latest payment.
+  // Admin → Users. Received by is whoever took the member's latest payment — or any payment of
+  // theirs this month, so the member behind a "Not recorded" amount shows even after paying again.
   const isDue = (m: Member) => m.state === "overdue" || m.state === "never_paid";
   const sportOf = (m: Member) => m.sport || NO_SPORT;
   const receiverOf = (m: Member) => m.lastReceivedBy || NOT_RECORDED;
+  const paidThisMonthTo = useMemo(() => {
+    const byUser = new Map<string, Set<string>>();
+    for (const p of monthPayments) {
+      if (!byUser.has(p.userId)) byUser.set(p.userId, new Set());
+      byUser.get(p.userId)!.add(p.receivedBy || NOT_RECORDED);
+    }
+    return byUser;
+  }, [monthPayments]);
   const inTypeAndSport = (m: Member) => (group === "all" || m.champType === group) && (sportFilter === "all" || sportOf(m) === sportFilter);
-  const inFilters = (m: Member) => inTypeAndSport(m) && (receiverFilter === "all" || receiverOf(m) === receiverFilter);
+  const inFilters = (m: Member) =>
+    inTypeAndSport(m) && (receiverFilter === "all" || receiverOf(m) === receiverFilter || Boolean(paidThisMonthTo.get(m.userId)?.has(receiverFilter)));
   // the registration form's sports first, in its order; then anything older members still carry
   const sportOptions = useMemo(() => {
     const present = new Set(members.map(sportOf));
@@ -348,7 +358,7 @@ export default function AdminFeesPage() {
       awaiting: g.filter((m) => m.state === "awaiting_verification"),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [members, group, sportFilter, receiverFilter]);
+  }, [members, group, sportFilter, receiverFilter, paidThisMonthTo]);
 
   // This month's collections follow the same filters: the champion type and sport of the member
   // who paid, and who received each payment. Every name on the list is shown, even at ₹0.
@@ -382,7 +392,7 @@ export default function AdminFeesPage() {
       .filter((m) => !q || m.name.toLowerCase().includes(q) || m.champId.toLowerCase().includes(q) || m.mobile.includes(q))
       .sort((a, b) => (a.daysLeft ?? -9999) - (b.daysLeft ?? -9999));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [members, tab, group, query, sportFilter, receiverFilter]);
+  }, [members, tab, group, query, sportFilter, receiverFilter, paidThisMonthTo]);
 
   const openReminder = async (m: Member) => {
     window.open(`https://wa.me/${waNumber(m.mobile)}?text=${encodeURIComponent(reminderText(m, clubName))}`, "_blank", "noopener,noreferrer");

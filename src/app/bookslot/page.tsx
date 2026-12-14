@@ -559,8 +559,9 @@ export default function BookSlot() {
     [bookedSlots, overlapBookedSlots, selectedCourtPrice, dateYmd, nowTick, isAdminUser]
   );
   // weekday turf blocks follow the day the booking starts on (after midnight that is the next date)
+  // (customers only: the owner picks any length on any day)
   const ruleAt = (pos: number) =>
-    durationRule(settings, selectedSport, isNextDay(pos) && nextDayDate ? format(nextDayDate, 'yyyy-MM-dd') : dateYmd);
+    durationRule(settings, selectedSport, isNextDay(pos) && nextDayDate ? format(nextDayDate, 'yyyy-MM-dd') : dateYmd, isAdminUser);
   const pickedRun = useMemo(() => runOf(selectedTimeSlots, selectedNextDayTimeSlots), [selectedTimeSlots, selectedNextDayTimeSlots]);
   const setPickedRun = (run: { start: number; count: number } | null) => {
     const { same, next } = run ? expandRun(run.start, run.count) : { same: [], next: [] };

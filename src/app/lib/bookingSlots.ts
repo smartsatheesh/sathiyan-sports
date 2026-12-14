@@ -108,8 +108,13 @@ export interface DurationRule {
 const MAX_SLOTS = 12; // 6 hours in one booking; the owner's "all slots" grid goes further
 const DURATION_CHOICES = [1, 2, 3, 4, 5, 6, 8, 10, 12];
 
-/** Shortest booking, step and longest booking (in slots) for a sport on a date: the same rules `bookingRuleError` enforces. */
-export function durationRule(settings: SiteSettings, sport: string, dateYmd: string): DurationRule {
+/**
+ * Shortest booking, step and longest booking (in slots) for a sport on a date: the same rules
+ * `bookingRuleError` enforces. The owner books any length on any day — 30 minutes upwards in
+ * 30-minute steps, also on weekday turf — because the server skips those rules for the owner too.
+ */
+export function durationRule(settings: SiteSettings, sport: string, dateYmd: string, owner = false): DurationRule {
+  if (owner) return { minSlots: 1, stepSlots: 1, maxSlots: MAX_SLOTS };
   const court = getCourt(settings, sport);
   const block = dateYmd && !isWeekendDate(settings, dateYmd) ? court?.weekdayBlockHours || 0 : 0;
   if (block > 0) {
