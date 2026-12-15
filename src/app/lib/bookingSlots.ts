@@ -8,7 +8,7 @@
 // the part before midnight goes in `timeSlots` for the date, the part after in
 // `nextDayTimeSlots` for the next day (or in `timeSlots` of the next day when the whole run is
 // after midnight) — the split the old page asked customers to make by hand.
-import { BlockedHours, getCourt, isWeekendDate, ONE_HOUR_MINIMUM, SiteSettings } from "./pricing";
+import { BlockedHours, EVENTS_SPORT, getCourt, isWeekendDate, ONE_HOUR_MINIMUM, SiteSettings } from "./pricing";
 
 export const TIMELINE_SLOTS = 48;
 export const DAY_START_MIN = 5 * 60; // the booking day starts at 5:00 AM
@@ -27,7 +27,7 @@ export const posMinutes = (pos: number) => (DAY_START_MIN + pos * 30) % 1440;
 export const slotAt = (pos: number) => `${hhmm(DAY_START_MIN + pos * 30)} - ${hhmm(DAY_START_MIN + pos * 30 + 30)}`;
 export const isNextDay = (pos: number) => pos >= NEXT_DAY_FROM;
 
-/** "17:30 - 18:00" → 1050. Null for anything else (event sessions are named, not timed). */
+/** "17:30 - 18:00" → 1050. Null for anything else. */
 export function slotStartMin(slot: string): number | null {
   const m = /^(\d{2}):(\d{2})\s*-\s*\d{2}:\d{2}$/.exec(String(slot || "").trim());
   if (!m) return null;
@@ -106,25 +106,28 @@ export interface DurationRule {
   maxSlots: number;
 }
 const MAX_SLOTS = 12; // 6 hours in one booking; the owner's "all slots" grid goes further
-const DURATION_CHOICES = [1, 2, 3, 4, 5, 6, 8, 10, 12];
+const EVENT_MAX_SLOTS = 36; // a function can take the day: up to 18 hours
+const DURATION_CHOICES = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 36];
 
 /**
  * Shortest booking, step and longest booking (in slots) for a sport on a date: the same rules
  * `bookingRuleError` enforces. The owner books any length on any day — 30 minutes upwards in
  * 30-minute steps, also on weekday turf — because the server skips those rules for the owner too.
+ * Functions and Events run from 1 hour up to 18 hours.
  */
 export function durationRule(settings: SiteSettings, sport: string, dateYmd: string, owner = false): DurationRule {
-  if (owner) return { minSlots: 1, stepSlots: 1, maxSlots: MAX_SLOTS };
+  const maxSlots = sport === EVENTS_SPORT ? EVENT_MAX_SLOTS : MAX_SLOTS;
+  if (owner) return { minSlots: 1, stepSlots: 1, maxSlots };
   const court = getCourt(settings, sport);
   const block = dateYmd && !isWeekendDate(settings, dateYmd) ? court?.weekdayBlockHours || 0 : 0;
   if (block > 0) {
     const step = block * 2;
-    return { minSlots: step, stepSlots: step, maxSlots: Math.max(step, Math.floor(MAX_SLOTS / step) * step) };
+    return { minSlots: step, stepSlots: step, maxSlots: Math.max(step, Math.floor(maxSlots / step) * step) };
   }
-  return { minSlots: ONE_HOUR_MINIMUM.includes(sport) ? 2 : 1, stepSlots: 1, maxSlots: MAX_SLOTS };
+  return { minSlots: ONE_HOUR_MINIMUM.includes(sport) ? 2 : 1, stepSlots: 1, maxSlots };
 }
 
-/** The lengths offered for a rule: weekday turf 2 h / 4 h / 6 h; otherwise 30 min steps to 3 h, then 4, 5 and 6 h. */
+/** The lengths offered for a rule: weekday turf 2 h / 4 h / 6 h; otherwise 30 min steps to 3 h, then 4, 5 and 6 h (functions also 8, 12 and 18 h). */
 export function durationChoices(rule: DurationRule): number[] {
   if (rule.stepSlots > 1) {
     const out: number[] = [];

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenerativeAI, SchemaType, type Content, type Part, type Tool } from '@google/generative-ai';
 import { POST as createBookingRoute } from '../bookings/simple-create/route';
 import { getSiteSettings } from '@/app/lib/settings.server';
-import { calculateBookingPrice, courtPriceLabel, type SiteSettings } from '@/app/lib/pricing';
+import { calculateBookingPrice, courtPriceLabel, DECORATION_KEY, extraFor, type SiteSettings } from '@/app/lib/pricing';
 
 import { consumeAiCall } from '@/app/lib/aiBudget.server';
 import { AIUnavailableError } from '@/app/lib/aiErrors';
@@ -151,19 +151,28 @@ const SPORT_DESCRIPTIONS: Record<string, string> = {
   Football: 'FIFA-standard turf with floodlights',
   'Shuttle Badminton': '3 indoor wooden courts (S1, S2, S3), professional nets, rackets available',
   'Cricket Nets': 'batting and bowling practice nets (book at /bookslot and choose the number of players)',
-  'Functions and Events': 'hall for 500+ guests, A/V, catering, parking. Sessions: Morning (6am-12pm), Afternoon (12pm-6pm), Evening (6pm-12am), Full day, or custom (min 3 hours)',
+  'Functions and Events': 'hall for 500+ guests, A/V, catering, parking. Booked by start time and length at /bookslot, from 1 hour up to a full day',
   'Body Zorb': 'bubble football with waterproof suits, safety gear and supervision',
 };
 
 function priceLines(settings: SiteSettings): string {
-  const extras = settings.extras.map((e) => `${e.name} rental optional, ₹${e.price} each`).join('; ');
+  // the extras offered with each sport: a ball with the turf sports, decoration with functions
+  const extrasFor = (sport: string) => {
+    const ball = extraFor(settings, 'ball', sport);
+    const decoration = extraFor(settings, DECORATION_KEY, sport);
+    return [
+      ball && `${ball.name} rental optional, ₹${ball.price} each`,
+      decoration && `${decoration.name} optional, ${decoration.price > 0 ? `₹${decoration.price}` : 'price agreed with the venue'}`,
+    ].filter(Boolean).join('; ');
+  };
   const lines = settings.courts
     .filter((c) => c.active)
     .map((c) => {
       const price = c.weekday === c.weekend
         ? `${courtPriceLabel(c, 'weekday')}, same price every day`
         : `Weekdays ${courtPriceLabel(c, 'weekday')}; weekends and holidays ${courtPriceLabel(c, 'weekend')}`;
-      const extra = ['Cricket', 'Football'].includes(c.sport) && extras ? ` ${extras}.` : '';
+      const extras = extrasFor(c.sport);
+      const extra = extras ? ` ${extras}.` : '';
       return `- ${c.sport}: ${SPORT_DESCRIPTIONS[c.sport] || ''}. ${price}.${extra}`;
     });
   const upcoming = settings.holidays

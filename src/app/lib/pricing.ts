@@ -18,7 +18,8 @@ export interface CourtPrice {
   sport: string;
   weekday: number; // price per hour (a 30-minute slot costs half); per person per hour when perPerson
   weekend: number; // weekend & holiday price per hour
-  perHour: boolean; // true = booked as named sessions by the hour (Functions and Events); false = 30-minute slots
+  /** A venue hired by the hour (Functions and Events): booked in 30-minute slots like a court, from 1 hour, never in weekday 2-hour blocks. */
+  perHour: boolean;
   active: boolean;
   /** Weekdays are sold in blocks of this many hours (e.g. 2 = "1 hour + 1 hour free"). */
   weekdayBlockHours?: number;
@@ -49,8 +50,8 @@ const DEFAULT_BLOCKED: Record<string, BlockedHours[]> = {
   Cricket: [{ start: "17:00", end: "18:00", label: "Coaching" }],
   Football: [{ start: "17:00", end: "18:00", label: "Coaching" }],
 };
-/** Turf sports are booked for at least an hour. */
-export const ONE_HOUR_MINIMUM = ["Cricket", "Football"];
+/** The turf and the function venue are booked for at least an hour. */
+export const ONE_HOUR_MINIMUM = ["Cricket", "Football", "Functions and Events"];
 
 /** A monthly coaching programme (separate from court booking prices). */
 export interface CoachingProgram {
@@ -118,8 +119,10 @@ export const SLOT_HOURS = 0.5;
  *     "Staff" join the people who pay / receive.
  * v10: hours kept for coaching and members' batches are a setting per sport (`blocked`) instead
  *     of being hard-coded in the booking page; saved courts get the old hours.
+ * v11: Functions and Events are booked by start time and length like the courts (no named
+ *     sessions), and "Decoration" joins the extras as an optional add-on for them.
  */
-export const PRICING_VERSION = 10;
+export const PRICING_VERSION = 11;
 
 const FITNESS_NAME = "Yoga / Taekwondo / Fitness / Karate / Silambam / Academic Tuition";
 // Earlier default names of that programme, renamed on load unless the owner customised it
@@ -130,6 +133,16 @@ export interface Extra {
   name: string;
   price: number;
 }
+
+export const EVENTS_SPORT = "Functions and Events";
+export const DECORATION_KEY = "decoration";
+// Which bookings an extra can be added to. Balls are counted; decoration is added once per
+// booking, and a price of 0 means "agreed with the customer" (the owner types the amount).
+const EXTRA_RULES: Record<string, { sports: string[]; once?: boolean }> = {
+  ball: { sports: ["Cricket", "Football"] },
+  [DECORATION_KEY]: { sports: [EVENTS_SPORT], once: true },
+};
+const DEFAULT_DECORATION: Extra = { key: DECORATION_KEY, name: "Decoration", price: 0 };
 
 export interface SiteSettings {
   pricingVersion?: number;
@@ -191,7 +204,7 @@ export const DEFAULT_SETTINGS: SiteSettings = {
     { sport: "Functions and Events", weekday: 2000, weekend: 2500, perHour: true, active: true },
     { sport: "Body Zorb", weekday: 2000, weekend: 2000, perHour: false, active: true },
   ],
-  extras: [{ key: "ball", name: "Ball", price: 80 }],
+  extras: [{ key: "ball", name: "Ball", price: 80 }, DEFAULT_DECORATION],
   weekendDays: [0, 5, 6],
   holidays: TN_FIXED_HOLIDAYS,
   membership: {
@@ -224,15 +237,6 @@ export const DEFAULT_SETTINGS: SiteSettings = {
   whatsappNumber: "9342090194",
 };
 
-// Event sessions are booked as named blocks; price = hours × hourly rate
-export const EVENT_SESSIONS = [
-  { time: "Morning Session (06:00 - 12:00)", hours: 6 },
-  { time: "Afternoon Session (12:00 - 18:00)", hours: 6 },
-  { time: "Evening Session (18:00 - 24:00)", hours: 6 },
-  { time: "Full Day (06:00 - 24:00)", hours: 18 },
-  { time: "Custom Hours (Minimum 3 hours)", hours: 3 },
-];
-
 /** The owner's "other money" list: v8's per-sport names are dropped (they are derived now); empty → defaults. */
 function otherIncomeCategories(saved: string[] | undefined, version: number): string[] {
   const list = (saved || []).filter((c) => version >= 9 || !V8_DERIVED_INCOME.includes(c));
@@ -254,7 +258,12 @@ export function withDefaults(stored: Partial<SiteSettings> | null | undefined): 
     courts: (current && s.courts?.length ? s.courts : DEFAULT_SETTINGS.courts).map((c) =>
       version < 10 && c.blocked === undefined ? { ...c, blocked: DEFAULT_BLOCKED[c.sport] || [] } : c
     ),
-    extras: s.extras ?? DEFAULT_SETTINGS.extras,
+    // v11: lists saved before decoration was an extra get it (at ₹0 = price agreed each time)
+    extras: !s.extras
+      ? DEFAULT_SETTINGS.extras
+      : version < 11 && !s.extras.some((e) => e.key === DECORATION_KEY)
+        ? [...s.extras, DEFAULT_DECORATION]
+        : s.extras,
     weekendDays: s.weekendDays ?? DEFAULT_SETTINGS.weekendDays,
     holidays: current && Array.isArray(s.holidays) ? s.holidays : DEFAULT_SETTINGS.holidays,
     membership: version >= 4 && Array.isArray(s.membership?.programs) && s.membership.programs.length
@@ -319,11 +328,13 @@ export interface BookingPriceInput {
   people?: number; // for per-person courts
 }
 
-function bookingHours(court: CourtPrice, slots: string[]) {
-  return court.perHour
-    ? slots.reduce((sum, slot) => sum + (EVENT_SESSIONS.find((s) => s.time === slot)?.hours || 1), 0)
-    : slots.length * SLOT_HOURS;
+/** The extra as offered with this sport (a ball with the turf sports, decoration with events), if any. */
+export function extraFor(settings: SiteSettings, key: string, sport: string): Extra | undefined {
+  return EXTRA_RULES[key]?.sports.includes(sport) ? settings.extras.find((e) => e.key === key) : undefined;
 }
+
+// every sport is booked in 30-minute slots
+const bookingHours = (slots: string[]) => slots.length * SLOT_HOURS;
 
 /** People counted for per-person courts (clamped to the court's limits). */
 export function bookingPeople(court: CourtPrice, people?: number) {
@@ -355,13 +366,13 @@ export function bookingRuleError(settings: SiteSettings, input: BookingPriceInpu
   if (!court) return "This sport is not available for booking";
   const weekend = isWeekendDate(settings, input.date);
   const block = court.weekdayBlockHours || 0;
-  const hours = bookingHours(court, input.slots);
+  const hours = bookingHours(input.slots);
   if (!weekend && block > 0) {
     if (hours % block !== 0) {
       return `On weekdays ${input.sport.toLowerCase()} is booked in ${block}-hour blocks (pay 1 hour, get 1 hour free). Please choose ${block}, ${block * 2} or ${block * 3} hours.`;
     }
   }
-  if (!court.perHour && ONE_HOUR_MINIMUM.includes(input.sport) && hours < 1) {
+  if (ONE_HOUR_MINIMUM.includes(input.sport) && hours < 1) {
     return `Minimum 1 hour (2 slots) required for ${input.sport}`;
   }
   // hours kept for coaching and members' batches
@@ -381,15 +392,21 @@ export function calculateBookingPrice(settings: SiteSettings, input: BookingPric
 
   const weekend = isWeekendDate(settings, input.date);
   const hourlyRate = weekend ? court.weekend : court.weekday;
-  const hours = bookingHours(court, input.slots);
+  const hours = bookingHours(input.slots);
   const people = bookingPeople(court, input.people);
   const slotTotal = Math.round(hourlyRate * hours * people);
 
-  const extrasTotal = Object.entries(input.extras || {}).reduce((sum, [key, qty]) => {
-    const extra = settings.extras.find((e) => e.key === key);
-    const n = Math.max(0, Math.floor(Number(qty) || 0));
-    return sum + (extra ? extra.price * n : 0);
-  }, 0);
+  // only the extras offered with this sport count; decoration is added once, however many are asked for
+  let extrasTotal = 0;
+  let decoration = 0;
+  for (const [key, qty] of Object.entries(input.extras || {})) {
+    const extra = extraFor(settings, key, input.sport);
+    const asked = Math.max(0, Math.floor(Number(qty) || 0));
+    if (!extra || asked === 0) continue;
+    const cost = extra.price * (EXTRA_RULES[key].once ? 1 : asked);
+    extrasTotal += cost;
+    if (key === DECORATION_KEY) decoration = cost;
+  }
 
   return {
     hourlyRate,
@@ -399,6 +416,8 @@ export function calculateBookingPrice(settings: SiteSettings, input: BookingPric
     holiday: holidayOn(settings, input.date)?.name,
     slotTotal,
     extrasTotal,
+    /** the decoration part of `extrasTotal` (the owner may replace it with an agreed amount) */
+    decoration,
     total: slotTotal + extrasTotal,
   };
 }

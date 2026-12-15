@@ -88,6 +88,15 @@ const bookingSchema = new mongoose.Schema({
   specialRequirements: {
     type: String,
   },
+  // Decoration asked for with a function (optional, like a ball with the turf). The amount is
+  // part of `totalAmount`; 0 = asked for, price still to be agreed.
+  decoration: {
+    type: Boolean,
+  },
+  decorationAmount: {
+    type: Number,
+    min: 0,
+  },
   // Who took the money: a name from Settings → Money → people (as on a member fee)
   receivedBy: {
     type: String,

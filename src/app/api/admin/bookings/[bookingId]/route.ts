@@ -13,13 +13,14 @@ import { bookingPayMethod, isPaidBooking } from '@/app/lib/bookingPayment';
 const CRICKET_DEFAULT_SLOT = '12:00 AM - 01:00 AM';
 
 // A coach changes slots, dates and booking status — never the money side (not sent back either)
-const MONEY_FIELDS = ['totalAmount', 'refundAmount', 'paymentStatus', 'paymentId', 'paymentMethod', 'transactionId', 'utr', 'paidAt', 'paidOn', 'receivedBy'];
+const MONEY_FIELDS = ['totalAmount', 'decorationAmount', 'refundAmount', 'paymentStatus', 'paymentId', 'paymentMethod', 'transactionId', 'utr', 'paidAt', 'paidOn', 'receivedBy'];
 
 // the lists the Booking model itself allows
 const allowed = (field: string): string[] => (Booking as any).schema.path(field).enumValues;
 const SPORTS = allowed('sport');
 const COURTS = allowed('court');
 const BOOKING_STATUSES = allowed('bookingStatus');
+const EVENT_TYPES = allowed('eventType');
 const PAYMENT_STATUSES = allowed('paymentStatus');
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -154,6 +155,13 @@ export async function PATCH(
       set.bookingStatus = status;
     }
     if (has('notes')) set.notes = text('notes').slice(0, 1000);
+    // a function: what it is, what it needs, and whether decoration was asked for
+    if (has('eventType')) {
+      if (text('eventType') && !EVENT_TYPES.includes(text('eventType'))) throw new Refused(`Choose the event type: ${EVENT_TYPES.join(', ')}`);
+      if (text('eventType')) set.eventType = text('eventType');
+      else if (existing.eventType) unset.eventType = 1;
+    }
+    if (has('specialRequirements')) set.specialRequirements = text('specialRequirements').slice(0, 1000);
     if (has('cancellationReason') && text('cancellationReason')) set.cancellationReason = text('cancellationReason').slice(0, 300);
     if (has('cancellationDate') && text('cancellationDate')) {
       const when = new Date(body.cancellationDate);
@@ -166,6 +174,16 @@ export async function PATCH(
         const amount = Number(body.totalAmount);
         if (!Number.isFinite(amount) || amount < 0) throw new Refused('Enter the amount as a number, 0 or more');
         set.totalAmount = Math.round(amount);
+      }
+      // decoration with a function: on or off, and its part of the total while it is on
+      if (typeof body.decoration === 'boolean') {
+        set.decoration = body.decoration;
+        if (!body.decoration && existing.decorationAmount !== undefined) unset.decorationAmount = 1;
+      }
+      if ((set.decoration ?? existing.decoration) && has('decorationAmount') && text('decorationAmount') !== '') {
+        const decoration = Number(body.decorationAmount);
+        if (!Number.isFinite(decoration) || decoration < 0) throw new Refused('Enter the decoration amount as a number, 0 or more');
+        set.decorationAmount = Math.round(decoration);
       }
       if (has('refundAmount') && text('refundAmount') !== '') {
         const refund = Number(body.refundAmount);

@@ -27,6 +27,7 @@ import {
   InputLabel,
   FormControlLabel,
   Switch,
+  Checkbox,
 } from "@mui/material";
 import { DatePicker } from "@mui/x-date-pickers";
 import { LocalizationProvider } from "@mui/x-date-pickers";
@@ -40,8 +41,8 @@ import {
 } from "@mui/icons-material";
 import UpiPaymentDialog from "../components/UpiPaymentDialog";
 import { useSiteSettings } from "../hooks/useSiteSettings";
-import { bookingRuleError, calculateBookingPrice, courtPriceLabel, getCourt, EVENT_SESSIONS, type BlockedHours } from "../lib/pricing";
-import { buildTimeline, currentBookingDay, durationRule, expandRun, isNextDay, pastSlotCount, runOf } from "../lib/bookingSlots";
+import { bookingRuleError, calculateBookingPrice, courtPriceLabel, DECORATION_KEY, extraFor, getCourt, type BlockedHours } from "../lib/pricing";
+import { buildTimeline, currentBookingDay, durationRule, durationText, expandRun, isNextDay, pastSlotCount, runOf } from "../lib/bookingSlots";
 import SlotPicker from "../components/booking/SlotPicker";
 
 // Custom weekend function that includes Friday, Saturday, and Sunday
@@ -123,12 +124,11 @@ const istNow = () => {
   return { year: d.getUTCFullYear(), month: d.getUTCMonth(), day: d.getUTCDate(), hour: d.getUTCHours(), minute: d.getUTCMinutes() };
 };
 
-// The owner's "all slots" grid (every 30 minutes of the chosen date) and the event sessions.
-// Customers pick with the start + length picker instead (components/booking/SlotPicker.tsx).
+// The owner's "all slots" grid (every 30 minutes of the chosen date). Customers pick with the
+// start + length picker instead (components/booking/SlotPicker.tsx), functions included.
 // `blocked` are the hours kept for coaching and members (Settings); the owner is not held to
 // them, nor to past times.
 const generateTimeSlots = (
-  isEvent = false,
   selectedDate: Date | null = null,
   blocked: BlockedHours[] = [],
   allowPastBooking = false
@@ -140,30 +140,6 @@ const generateTimeSlots = (
     selectedDate.getDate() === now.day &&
     selectedDate.getMonth() === now.month &&
     selectedDate.getFullYear() === now.year;
-
-  if (isEvent) {
-    return EVENT_SESSIONS.map(session => {
-      let available = true;
-
-      // If it's today, check if the session time has passed
-      if (isToday && !allowPastBooking) {
-        // Extract start hour from session time
-        const sessionMatch = session.time.match(/\((\d{2}):00/);
-        if (sessionMatch) {
-          const sessionStartHour = parseInt(sessionMatch[1], 10);
-          // Disable if session has already started
-          available = currentHour < sessionStartHour;
-        }
-      }
-
-      return {
-        time: session.time,
-        hours: session.hours,
-        available,
-        isPast: !available && isToday // For event sessions, past means unavailable
-      };
-    });
-  }
 
   const slots = [];
   const minutesOf = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
@@ -270,6 +246,16 @@ const slotRangeText = (slots: string[]) => {
   return ranges.map(([s, e]) => `${to12Hour(s)} - ${to12Hour(e)}`).join(', ');
 };
 
+// One line for the message: "10:00 PM - 1:00 AM (next day)" when a run goes past midnight
+const runText = (same: string[], next: string[]) => {
+  const before = slotRangeText(same);
+  const after = slotRangeText(next);
+  if (!next.length) return before;
+  if (!same.length) return after;
+  const joined = !before.includes(',') && !after.includes(',') && before.endsWith('- 12:00 AM') && after.startsWith('12:00 AM - ');
+  return joined ? `${before.split(' - ')[0]} - ${after.split(' - ')[1]} (next day)` : `${before}, ${after} (next day)`;
+};
+
 interface BookingMessageDetails {
   customerName: string;
   customerPhone: string; // the booked number: the WhatsApp message opens a chat with it
@@ -280,6 +266,8 @@ interface BookingMessageDetails {
   amount: number;
   /** one line per court when several courts were booked together, e.g. "S1: 6:00 PM - 7:00 PM" */
   courtTimes?: string[];
+  /** decoration with a function: its part of the amount (0 = asked for, price not agreed yet) */
+  decoration?: number;
 }
 
 // Advance received is keyed in by the admin; the balance is worked out here.
@@ -292,7 +280,12 @@ const composeBookingMessage = (d: BookingMessageDetails, advance: number) => {
   const timeLines = d.courtTimes?.length
     ? `• Courts:\n${d.courtTimes.map((t) => `   - *${t}*`).join('\n')}`
     : `• Time: *${d.timeText}*`;
-  return `Dear ${d.customerName || 'Customer'},\n\nYour booking request has been received.\n\n*Booking Details*\n\n• Booking ID: *${d.reference}*\n• Venue: *Sathiyan Multisport Sport Club*\n• Slot: *${d.slotText}*\n• Date: *${d.dateText}*\n${timeLines}\n\n${paymentLines}\n\nThank you for booking with us!\n\n${SITE_HOST}\n\nBest regards,\nSathiyan Multisport Sport Club`;
+  const decorationLine = d.decoration === undefined
+    ? ''
+    : d.decoration > 0
+      ? `• Decoration: *₹${d.decoration}* (included in the amount)\n`
+      : `• Decoration: *requested, price to be confirmed*\n`;
+  return `Dear ${d.customerName || 'Customer'},\n\nYour booking request has been received.\n\n*Booking Details*\n\n• Booking ID: *${d.reference}*\n• Venue: *Sathiyan Multisport Sport Club*\n• Slot: *${d.slotText}*\n• Date: *${d.dateText}*\n${timeLines}\n\n${decorationLine}${paymentLines}\n\nThank you for booking with us!\n\n${SITE_HOST}\n\nBest regards,\nSathiyan Multisport Sport Club`;
 };
 
 interface CustomerSuggestion {
@@ -321,7 +314,7 @@ export default function BookSlot() {
   const [selectedCourt, setSelectedCourt] = useState<string>(""); // Court selection for Shuttle Badminton
   // Badminton: slots picked on the courts that are not currently shown, so S1 + S2 + S3 can go in one booking
   const [courtSlots, setCourtSlots] = useState<Record<string, CourtPick>>({});
-  const [timeSlots, setTimeSlots] = useState<Array<{time: string; available: boolean; hours?: number; isPast?: boolean}>>(generateTimeSlots(false, null, [], false));
+  const [timeSlots, setTimeSlots] = useState<Array<{time: string; available: boolean; isPast?: boolean}>>(generateTimeSlots(null, [], false));
   const [bookedSlots, setBookedSlots] = useState<string[]>([]);
   const [overlapBookedSlots, setOverlapBookedSlots] = useState<string[]>([]);
   const [registeredSlots, setRegisteredSlots] = useState<string[]>([]);
@@ -407,6 +400,28 @@ export default function BookSlot() {
   const [ballCount, setBallCount] = useState(0);
   const BALL_PRICE = settings.extras.find((e) => e.key === 'ball')?.price ?? 0;
   const [editableAmount, setEditableAmount] = useState<number | null>(null);
+  // The owner's Total Amount field while it is being typed in (null = showing the worked-out total),
+  // so it can be cleared and retyped; an empty field means "no override".
+  const [totalInput, setTotalInput] = useState<string | null>(null);
+
+  // Decoration with a function: optional, at the price in Settings (0 = agreed with the customer).
+  // The owner may type the amount agreed for this booking.
+  const decorationExtra = selectedSport ? extraFor(settings, DECORATION_KEY, selectedSport) : undefined;
+  const [decorationOn, setDecorationOn] = useState(false);
+  const [decorationInput, setDecorationInput] = useState('');
+  const typedDecoration = Number(decorationInput);
+  const decorationAmount = !decorationExtra || !decorationOn
+    ? 0
+    : isAdminUser && decorationInput.trim() !== '' && Number.isFinite(typedDecoration) && typedDecoration >= 0
+      ? Math.round(typedDecoration)
+      : decorationExtra.price;
+  // what is added on top of the slot charges
+  const addOns = ballCount * BALL_PRICE + decorationAmount;
+  const resetAddOns = () => {
+    setBallCount(0);
+    setDecorationOn(false);
+    setDecorationInput('');
+  };
 
   const allSelectedSlots = useMemo(
     () => [...selectedTimeSlots, ...selectedNextDayTimeSlots],
@@ -522,12 +537,12 @@ export default function BookSlot() {
     });
   }, [isAdminUser, selectedSport, pricingDate, pricingSlots, settings, people]);
 
-  // Total price = slot price + ball extras (or manual override)
+  // Total price = slot price (or the owner's override of it) + balls / decoration
   const totalPrice = useMemo(() => {
-    if (editableAmount !== null) return editableAmount + ballCount * BALL_PRICE;
+    if (editableAmount !== null) return editableAmount + addOns;
     if (baseSlotPrice === null) return null;
-    return baseSlotPrice + ballCount * BALL_PRICE;
-  }, [baseSlotPrice, ballCount, editableAmount]);
+    return baseSlotPrice + addOns;
+  }, [baseSlotPrice, addOns, editableAmount]);
 
   // ----- start + length picker -----
   // The booking day runs from 5 AM on the chosen date to 5 AM the next morning. The picker's run
@@ -535,7 +550,7 @@ export default function BookSlot() {
   // midnight (the next day), so pricing, the court lines and the submit code stay as they were.
   const isEventSport = selectedSport === "Functions and Events";
   const [showAllSlots, setShowAllSlots] = useState(false); // owner only: the every-slot grid
-  const useGrid = isEventSport || (isAdminUser && showAllSlots);
+  const useGrid = isAdminUser && showAllSlots;
   const [nowTick, setNowTick] = useState(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => setNowTick(Date.now()), 60_000); // past times fall away as the day goes on
@@ -808,8 +823,7 @@ export default function BookSlot() {
               setRegisteredSlots(data.registeredSlots?.[selectedCourt] || []);
               
               // Update time slots availability for specific court with past time filtering
-              // Since we're in Shuttle Badminton block, isEvent is always false
-              const updatedSlots = generateTimeSlots(false, selectedDate, getCourt(settings, selectedSport)?.blocked, isAdminUser).map(slot => ({
+              const updatedSlots = generateTimeSlots(selectedDate, getCourt(settings, selectedSport)?.blocked, isAdminUser).map(slot => ({
                 ...slot,
                 available: slot.available && !courtSpecificSlots.includes(slot.time)
               }));
@@ -819,8 +833,7 @@ export default function BookSlot() {
               setBookedSlots(data.bookedSlots || []);
               setOverlapBookedSlots(data.nextDayEarlyBookedSlots || []);
               setRegisteredSlots(data.registeredSlots || []);
-              const isEvent = selectedSport === "Functions and Events";
-              const updatedSlots = generateTimeSlots(isEvent, selectedDate, getCourt(settings, selectedSport)?.blocked, isAdminUser).map(slot => ({
+              const updatedSlots = generateTimeSlots(selectedDate, getCourt(settings, selectedSport)?.blocked, isAdminUser).map(slot => ({
                 ...slot,
                 available: slot.available && !(data.bookedSlots || []).includes(slot.time)
               }));
@@ -851,8 +864,7 @@ export default function BookSlot() {
     }
     
     if (selectedSport) {
-      const isEvent = selectedSport === "Functions and Events";
-      setTimeSlots(generateTimeSlots(isEvent, selectedDate, getCourt(settings, selectedSport)?.blocked, isAdminUser));
+      setTimeSlots(generateTimeSlots(selectedDate, getCourt(settings, selectedSport)?.blocked, isAdminUser));
     }
   }, [selectedSport, selectedDate, isAdminUser]);
 
@@ -1012,7 +1024,11 @@ export default function BookSlot() {
       timeSlots: bookingBreakdown.primarySlots,
       court: null, // badminton (the only sport with courts) went through the group path above
       customerInfo,
-      extras: ballCount > 0 ? { ball: ballCount } : undefined,
+      extras: ballCount > 0 || (decorationExtra && decorationOn)
+        ? { ...(ballCount > 0 && { ball: ballCount }), ...(decorationExtra && decorationOn && { [DECORATION_KEY]: 1 }) }
+        : undefined,
+      // Only honoured for the owner (the amount agreed for the decoration); customers get the Settings price
+      decorationAmount: isAdminUser && decorationExtra && decorationOn ? decorationAmount : undefined,
       people: selectedCourtPrice?.perPerson ? people : undefined,
       // Only honoured for admins (manual override); customers are priced by the server
       totalPrice: isAdminUser ? totalPrice : undefined,
@@ -1040,10 +1056,10 @@ export default function BookSlot() {
       const booking = result.booking;
       const amount = Number(booking.totalAmount || 0);
       const dateText = format(bookingBreakdown.primaryDate, 'd MMM yyyy (EEEE)');
-      const timeText = slotRangeText(bookingBreakdown.primarySlots);
+      const timeText = runText(bookingBreakdown.primarySlots, bookingBreakdown.secondarySlots);
       const slotText = bookingData.court
         ? `${selectedSport} (${bookingData.court})`
-        : `${selectedSport}${isBallSport(selectedSport) ? ' (Full Ground)' : ''}`;
+        : `${selectedSport}${isBallSport(selectedSport) ? ' (Full Ground)' : isEventSport && customerInfo.eventType ? ` (${customerInfo.eventType})` : ''}`;
 
       if (!isAdminUser) setAdvanceAmount('');
       setWhatsAppShare({
@@ -1056,6 +1072,7 @@ export default function BookSlot() {
           dateText,
           timeText,
           amount,
+          decoration: booking.decoration ? Number(booking.decorationAmount || 0) : undefined,
         },
       });
 
@@ -1075,7 +1092,7 @@ export default function BookSlot() {
       setSelectedDate(null);
       setSelectedTimeSlots([]);
       setSelectedNextDayTimeSlots([]);
-      setBallCount(0);
+      resetAddOns();
       setEditableAmount(null);
       setCustomerInfo({ name: '', email: '', phone: '', eventType: '', specialRequirements: '' });
     } catch (error) {
@@ -1147,6 +1164,7 @@ export default function BookSlot() {
                         const court = getCourt(settings, sport.name);
                         if (!court) return null;
                         const ball = settings.extras.find((e) => e.key === "ball");
+                        const decoration = extraFor(settings, DECORATION_KEY, sport.name);
                         return (
                           <>
                             <div className="sport-pricing">
@@ -1162,6 +1180,11 @@ export default function BookSlot() {
                             {isBallSport(sport.name) && ball && (
                               <div className="sport-pricing" style={{ color: '#e65100', fontWeight: 600 }}>
                                 🏐 {ball.name} optional • ₹{ball.price} each
+                              </div>
+                            )}
+                            {decoration && (
+                              <div className="sport-pricing" style={{ color: '#7b1fa2', fontWeight: 600 }}>
+                                🎈 {decoration.name} optional{decoration.price > 0 ? ` • ₹${decoration.price.toLocaleString('en-IN')}` : ''}
                               </div>
                             )}
                           </>
@@ -1290,9 +1313,9 @@ export default function BookSlot() {
                     <>
                       <Box sx={{ mt: 3 }}>
                         <Typography variant="h5" gutterBottom sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 3 }}>
-                          {isEventSport ? "🎉 Available Sessions" : useGrid ? "⏰ All slots (00:00 - 23:30)" : "⏰ Pick your time"}
+                          {useGrid ? "⏰ All slots (00:00 - 23:30)" : "⏰ Pick your time"}
                         </Typography>
-                        {isAdminUser && !isEventSport && (
+                        {isAdminUser && (
                           <FormControlLabel
                             sx={{ mb: 1.5 }}
                             control={
@@ -1322,7 +1345,8 @@ export default function BookSlot() {
                             }}
                           >
                             <Typography variant="body2" fontWeight="medium">
-                              Select your preferred session(s). You can book multiple sessions for longer events.
+                              Choose when your function starts and how long it runs — from 1 hour up to a full day.
+                              {decorationExtra ? ' Decoration is optional: add it on the next step.' : ''}
                             </Typography>
                           </Alert>
                         )}
@@ -1341,12 +1365,8 @@ export default function BookSlot() {
                         ) : (
                         <>
                         {(() => {
-                          const sameDaySlots = selectedSport === "Functions and Events"
-                            ? timeSlots
-                            : timeSlots;
-                          const nextDayEarlySlots = selectedSport === "Functions and Events"
-                            ? []
-                            : timeSlots.filter((slot) => isNextDayEarlySlot(slot.time));
+                          const sameDaySlots = timeSlots;
+                          const nextDayEarlySlots = timeSlots.filter((slot) => isNextDayEarlySlot(slot.time));
 
                           const renderSlotGrid = (
                             slotsToRender: typeof timeSlots,
@@ -1438,10 +1458,7 @@ export default function BookSlot() {
                                             textOverflow: 'ellipsis'
                                           }}
                                         >
-                                          {selectedSport === "Functions and Events"
-                                            ? `${slot.time.split(' ')[0]} ${slot.time.split(' ')[1]} (${slot.hours}h)`
-                                            : slot.time
-                                          }
+                                          {slot.time}
                                         </Typography>
                                       </CardContent>
                                     </Card>
@@ -1574,27 +1591,16 @@ export default function BookSlot() {
                             {!isBadminton && (
                               <>
                                 <p><strong>Time:</strong></p>
-                                {isEventSport ? (
-                                  <ul>
-                                    {bookingBreakdown.primarySlots.map((slot, index) => (
-                                      <li key={index}>{slot}</li>
-                                    ))}
-                                  </ul>
-                                ) : (
-                                  <ul>
-                                    <li>{slotRangeText(bookingBreakdown.primarySlots)}</li>
-                                    {bookingBreakdown.secondarySlots.length > 0 && (
-                                      <li>{slotRangeText(bookingBreakdown.secondarySlots)} (next day)</li>
-                                    )}
-                                  </ul>
-                                )}
+                                <ul>
+                                  <li>{slotRangeText(bookingBreakdown.primarySlots)}</li>
+                                  {bookingBreakdown.secondarySlots.length > 0 && (
+                                    <li>{slotRangeText(bookingBreakdown.secondarySlots)} (next day)</li>
+                                  )}
+                                </ul>
                               </>
                             )}
-                            {selectedSport === "Functions and Events" && (
-                              <p><strong>Total Hours:</strong> {allSelectedSlots.reduce((acc, timeSlot) => {
-                                const slot = timeSlots.find(s => s.time === timeSlot);
-                                return acc + (slot?.hours || 1);
-                              }, 0)} hours</p>
+                            {isEventSport && (
+                              <p><strong>Total time:</strong> {durationText(allSelectedSlots.length)}</p>
                             )}
                             <p className="total-amount"><strong>Total Amount: ₹{totalPrice?.toLocaleString()}</strong></p>
                             {priceDetails?.holiday && (
@@ -1614,7 +1620,8 @@ export default function BookSlot() {
                                 return;
                               }
                               setEditableAmount(null);
-                              setBallCount(0);
+                              setTotalInput(null);
+                              resetAddOns();
                               setBookingDialogOpen(true);
                             }}
                           >
@@ -1787,16 +1794,11 @@ export default function BookSlot() {
                   ? <Typography variant="body2">Date: {format(bookingBreakdown.primaryDate, "dd MMM yyyy")}</Typography>
                   : null;
               })()}
-              {!isBadminton && <Typography variant="body2">Time: {isEventSport ? allSelectedSlots.join(", ") : [slotRangeText(bookingBreakdown.primarySlots), bookingBreakdown.secondarySlots.length ? `${slotRangeText(bookingBreakdown.secondarySlots)} (next day)` : ""].filter(Boolean).join(", ")}</Typography>}
-              {selectedSport === "Functions and Events" && (
+              {!isBadminton && <Typography variant="body2">Time: {[slotRangeText(bookingBreakdown.primarySlots), bookingBreakdown.secondarySlots.length ? `${slotRangeText(bookingBreakdown.secondarySlots)} (next day)` : ""].filter(Boolean).join(", ")}</Typography>}
+              {isEventSport && (
                 <>
-                  <Typography variant="body2">Event Type: {customerInfo.eventType}</Typography>
-                  <Typography variant="body2">
-                    Total Hours: {allSelectedSlots.reduce((acc, timeSlot) => {
-                      const slot = timeSlots.find(s => s.time === timeSlot);
-                      return acc + (slot?.hours || 1);
-                    }, 0)} hours
-                  </Typography>
+                  <Typography variant="body2">Event Type: {customerInfo.eventType || '-'}</Typography>
+                  <Typography variant="body2">Total time: {durationText(allSelectedSlots.length)}</Typography>
                 </>
               )}
               <Typography variant="body2" sx={{ mt: 1 }}>Slot charges: ₹{baseSlotPrice?.toLocaleString()}</Typography>
@@ -1829,6 +1831,48 @@ export default function BookSlot() {
                 </Box>
               )}
 
+              {/* Decoration with a function: optional; the owner can change the amount */}
+              {decorationExtra && (
+                <Box sx={{ mt: 1.5, p: 1.5, bgcolor: '#f3e5f5', borderRadius: 1, border: '1px solid #9c27b0' }} data-testid="decoration-box">
+                  <FormControlLabel
+                    control={
+                      <Checkbox
+                        checked={decorationOn}
+                        onChange={(e) => {
+                          setDecorationOn(e.target.checked);
+                          setDecorationInput(e.target.checked && decorationExtra.price > 0 ? String(decorationExtra.price) : '');
+                        }}
+                        inputProps={{ 'aria-label': 'Add decoration' }}
+                      />
+                    }
+                    label={
+                      <Typography variant="body2" fontWeight="bold">
+                        🎈 Add {decorationExtra.name.toLowerCase()} (optional{decorationExtra.price > 0 ? `, ₹${decorationExtra.price.toLocaleString('en-IN')}` : ''})
+                      </Typography>
+                    }
+                  />
+                  {decorationOn && (isAdminUser ? (
+                    <TextField
+                      label="Decoration amount (₹)"
+                      type="number"
+                      size="small"
+                      fullWidth
+                      value={decorationInput}
+                      onChange={(e) => setDecorationInput(e.target.value)}
+                      helperText="Added to the total. Type the amount agreed with the customer."
+                      sx={{ mt: 1 }}
+                      inputProps={{ min: 0, inputMode: 'numeric', 'aria-label': 'Decoration amount' }}
+                    />
+                  ) : (
+                    <Typography variant="body2" color="text.secondary">
+                      {decorationExtra.price > 0
+                        ? `₹${decorationExtra.price.toLocaleString('en-IN')} is added to your total.`
+                        : 'We will confirm the decoration price with you on WhatsApp.'}
+                    </Typography>
+                  ))}
+                </Box>
+              )}
+
               {/* Admins may override the amount (e.g. negotiated rate) */}
               {isAdminUser ? (
               <Box sx={{ mt: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
@@ -1836,14 +1880,17 @@ export default function BookSlot() {
                   label="Total Amount (₹)"
                   type="number"
                   size="small"
-                  value={editableAmount !== null ? editableAmount + ballCount * BALL_PRICE : (totalPrice ?? '')}
+                  value={totalInput ?? (editableAmount !== null ? editableAmount + addOns : (totalPrice ?? ''))}
                   onChange={(e) => {
-                    const val = parseInt(e.target.value, 10);
-                    if (!isNaN(val)) setEditableAmount(Math.max(0, val - ballCount * BALL_PRICE));
+                    const typed = e.target.value;
+                    setTotalInput(typed);
+                    const val = parseInt(typed, 10);
+                    setEditableAmount(typed.trim() === '' || isNaN(val) ? null : Math.max(0, val - addOns));
                   }}
-                  helperText="Admin override"
+                  onBlur={() => setTotalInput(null)}
+                  helperText="Change it to the price agreed with the customer"
                   sx={{ flex: 1 }}
-                  inputProps={{ min: 0 }}
+                  inputProps={{ min: 0, inputMode: 'numeric', 'aria-label': 'Total Amount' }}
                 />
                 <TextField
                   label="Advance received (₹)"

@@ -1,7 +1,7 @@
 "use client";
 import { useClubOptions } from "../../hooks/useClubs";
 import { useSiteSettings } from "../../hooks/useSiteSettings";
-import { calculateMembershipPrice, CLASS_SPORTS, MEMBER_SPORTS, programFor, programMonthlyFee, programLabel, feeCategoryLabel } from "../../lib/pricing";
+import { calculateMembershipPrice, CLASS_SPORTS, DECORATION_KEY, EVENTS_SPORT, extraFor, MEMBER_SPORTS, programFor, programMonthlyFee, programLabel, feeCategoryLabel } from "../../lib/pricing";
 import { ASSIGNABLE_ROLES, isStaff, ROLE_LABELS } from "../../lib/roles";
 import { ageSummary, categoryMismatch, champTypeForDob, todayIST } from "../../lib/age";
 import React, { useState, useEffect, useCallback, useMemo, memo } from "react";
@@ -40,6 +40,7 @@ import {
   InputAdornment,
   FormLabel,
   FormControlLabel,
+  Checkbox,
   RadioGroup,
   Radio,
   IconButton,
@@ -115,6 +116,8 @@ const CRICKET_FULL_DAY_TIME_SLOTS = Array.from({ length: 48 }, (_, index) => {
 });
 
 const CRICKET_DEFAULT_SLOT = CRICKET_FULL_DAY_TIME_SLOTS[0];
+// as on the booking form (and the Booking model)
+const EVENT_TYPES = ["Corporate Event", "Wedding", "Birthday Party", "Conference", "Other"];
 
 const normalizeBookedTimeSlots = (booking: Booking): string[] => {
   const rawTimeSlots = (booking as unknown as { timeSlots?: string[] | string }).timeSlots;
@@ -157,6 +160,11 @@ interface Booking {
   receivedBy?: string;
   paymentMethod?: string;
   paidOn?: string; // the day the money came in
+  // a function: what it is, what it needs, and decoration (its amount is part of totalAmount)
+  eventType?: string;
+  specialRequirements?: string;
+  decoration?: boolean;
+  decorationAmount?: number;
   notes?: string;
   updatedAt?: string;
   nextDayDate?: string;
@@ -273,6 +281,10 @@ export default function AdminDashboard() {
     receivedBy: '',
     paymentMethod: '',
     paidOn: '',
+    eventType: '',
+    specialRequirements: '',
+    decoration: false,
+    decorationAmount: '', // as typed; part of the total
     notes: '',
     cancellationReason: '',
     isCancelling: false
@@ -979,6 +991,10 @@ export default function AdminDashboard() {
       paymentMethod: payMethodValue(booking.paymentMethod),
       // a booking paid before the money date was kept counts on its play date
       paidOn: isPaidBooking(booking.paymentStatus) ? formatDateForInput(booking.paidOn || booking.date) : '',
+      eventType: booking.eventType || '',
+      specialRequirements: booking.specialRequirements || '',
+      decoration: Boolean(booking.decoration),
+      decorationAmount: booking.decoration && booking.decorationAmount ? String(booking.decorationAmount) : '',
       notes: booking.notes || '',
       cancellationReason: '',
       isCancelling: false
@@ -999,14 +1015,44 @@ export default function AdminDashboard() {
     }));
   };
 
+  // Decoration is part of the total: ticking it, unticking it or changing its amount moves the
+  // Total Amount by the same rupees (the total can still be typed over afterwards).
+  const moveTotal = (total: string, by: number) => {
+    const n = Number(total);
+    return total.trim() !== '' && Number.isFinite(n) && by !== 0 ? String(Math.max(0, n + by)) : total;
+  };
+  const setEditDecoration = (on: boolean) => {
+    setEditBookingError('');
+    setEditForm(prev => {
+      const preset = extraFor(siteSettings, DECORATION_KEY, EVENTS_SPORT)?.price || 0;
+      const decorationAmount = on && prev.decorationAmount.trim() === '' && preset > 0 ? String(preset) : prev.decorationAmount;
+      const amount = Math.max(0, Number(decorationAmount) || 0);
+      return { ...prev, decoration: on, decorationAmount, totalAmount: moveTotal(prev.totalAmount, on ? amount : -amount) };
+    });
+  };
+  const setEditDecorationAmount = (value: string) => {
+    setEditBookingError('');
+    setEditForm(prev => {
+      const before = Math.max(0, Number(prev.decorationAmount) || 0);
+      const after = Math.max(0, Number(value) || 0);
+      return { ...prev, decorationAmount: value, totalAmount: moveTotal(prev.totalAmount, after - before) };
+    });
+  };
+
   const handleSaveBooking = async () => {
     if (!editingBooking || savingBooking) return;
     setEditBookingError('');
 
+    const isEvent = (editForm.sport || editingBooking.sport) === EVENTS_SPORT;
     if (isAdmin) {
       const amount = Number(editForm.totalAmount);
       if (editForm.totalAmount.trim() === '' || !Number.isFinite(amount) || amount < 0) {
         setEditBookingError('Enter the amount as a number, 0 or more');
+        return;
+      }
+      const decoration = Number(editForm.decorationAmount);
+      if (isEvent && editForm.decoration && editForm.decorationAmount.trim() !== '' && (!Number.isFinite(decoration) || decoration < 0)) {
+        setEditBookingError('Enter the decoration amount as a number, 0 or more');
         return;
       }
     }
@@ -1024,7 +1070,12 @@ export default function AdminDashboard() {
         timeSlots: editForm.timeSlots,
         bookingStatus: editForm.bookingStatus || editingBooking.bookingStatus || 'confirmed',
         notes: editForm.notes,
+        ...(isEvent && { eventType: editForm.eventType, specialRequirements: editForm.specialRequirements }),
         ...(editForm.bookingStatus === 'cancelled' && editForm.cancellationReason.trim() && { cancellationReason: editForm.cancellationReason }),
+        ...(isAdmin && isEvent && {
+          decoration: editForm.decoration,
+          ...(editForm.decoration && editForm.decorationAmount.trim() !== '' && { decorationAmount: Number(editForm.decorationAmount) }),
+        }),
         ...(isAdmin && {
           totalAmount: Number(editForm.totalAmount),
           paymentStatus: editForm.paymentStatus || editingBooking.paymentStatus || 'pending',
@@ -1501,7 +1552,15 @@ export default function AdminDashboard() {
                 {filteredBookings.map((booking) => (
                   <TableRow key={booking._id}>
                     <TableCell>{booking.customerName}</TableCell>
-                    <TableCell>{booking.sport}</TableCell>
+                    <TableCell>
+                      {booking.sport}
+                      {/* a function: what it is, and whether decoration was asked for */}
+                      {booking.sport === EVENTS_SPORT && (booking.eventType || booking.decoration) && (
+                        <Typography variant="caption" color="text.secondary" component="div" data-testid="event-detail">
+                          {[booking.eventType, booking.decoration ? 'with decoration' : ''].filter(Boolean).join(' · ')}
+                        </Typography>
+                      )}
+                    </TableCell>
                     <TableCell>
                       {booking.court || 'N/A'}
                       {booking.groupRef && (
@@ -1557,6 +1616,11 @@ export default function AdminDashboard() {
                     {isAdmin && (
                       <TableCell>
                         ₹{booking.totalAmount}
+                        {booking.sport === EVENTS_SPORT && booking.decoration && (
+                          <Typography variant="caption" color="text.secondary" display="block" sx={{ whiteSpace: 'nowrap' }} data-testid="decoration-detail">
+                            {booking.decorationAmount ? `incl. decoration ₹${booking.decorationAmount}` : 'decoration: amount not set'}
+                          </Typography>
+                        )}
                         {/* who took the money of a paid booking */}
                         {isPaidBooking(booking.paymentStatus) && booking.receivedBy && (
                           <Typography variant="caption" color="text.secondary" display="block" sx={{ whiteSpace: 'nowrap' }}>
@@ -2986,9 +3050,57 @@ export default function AdminDashboard() {
                 label="Total Amount (₹)"
                 value={editForm.totalAmount}
                 onChange={(e) => { setEditBookingError(''); setEditForm(prev => ({ ...prev, totalAmount: e.target.value })); }}
-                helperText="Change it to the price agreed with the customer"
+                helperText={editForm.sport === EVENTS_SPORT && editForm.decoration
+                  ? 'Everything the customer pays, decoration included'
+                  : 'Change it to the price agreed with the customer'}
                 inputProps={{ min: 0, inputMode: 'numeric', 'aria-label': 'Total Amount' }}
               />
+            </Grid>
+            )}
+            {/* A function: decoration is optional and its amount is the owner's to change */}
+            {isAdmin && editForm.sport === EVENTS_SPORT && (
+            <Grid item xs={12} md={6}>
+              <FormControlLabel
+                control={
+                  <Checkbox
+                    checked={editForm.decoration}
+                    onChange={(e) => setEditDecoration(e.target.checked)}
+                    inputProps={{ 'aria-label': 'Decoration' }}
+                  />
+                }
+                label="Decoration"
+              />
+              {editForm.decoration && (
+                <TextField
+                  fullWidth
+                  type="number"
+                  size="small"
+                  label="Decoration amount (₹)"
+                  value={editForm.decorationAmount}
+                  onChange={(e) => setEditDecorationAmount(e.target.value)}
+                  helperText="Part of the Total Amount: changing it changes the total by the same amount"
+                  inputProps={{ min: 0, inputMode: 'numeric', 'aria-label': 'Decoration amount' }}
+                />
+              )}
+            </Grid>
+            )}
+            {editForm.sport === EVENTS_SPORT && (
+            <Grid item xs={12} md={6}>
+              <TextField
+                select
+                fullWidth
+                label="Event Type"
+                value={editForm.eventType}
+                onChange={(e) => setEditForm(prev => ({ ...prev, eventType: e.target.value }))}
+                SelectProps={{ displayEmpty: true }}
+                InputLabelProps={{ shrink: true }}
+                inputProps={{ 'aria-label': 'Event Type' }}
+              >
+                <MenuItem value=""><em>Not set</em></MenuItem>
+                {EVENT_TYPES.map((t) => (
+                  <MenuItem key={t} value={t}>{t}</MenuItem>
+                ))}
+              </TextField>
             </Grid>
             )}
             <Grid item xs={12} md={6}>
@@ -3082,6 +3194,20 @@ export default function AdminDashboard() {
                 onChange={(e) => setEditForm(prev => ({ ...prev, paidOn: e.target.value }))}
                 InputLabelProps={{ shrink: true }}
                 inputProps={{ 'aria-label': 'Money received on' }}
+              />
+            </Grid>
+            )}
+            {editForm.sport === EVENTS_SPORT && (
+            <Grid item xs={12}>
+              <TextField
+                fullWidth
+                multiline
+                rows={2}
+                label="Special Requirements"
+                helperText="What the customer asked for on the booking form"
+                value={editForm.specialRequirements}
+                onChange={(e) => setEditForm(prev => ({ ...prev, specialRequirements: e.target.value }))}
+                inputProps={{ maxLength: 1000 }}
               />
             </Grid>
             )}

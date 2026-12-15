@@ -4,10 +4,10 @@ import Booking from '@/app/models/Booking';
 import { getServerSession } from 'next-auth/next';
 import { authOptions } from '@/app/lib/authConfig';
 import { addDaysFromISTDayStart, getISTDayStart, getISTTodayStart, toISTDateString } from '@/app/lib/istDate';
-import { endedSlot } from '@/app/lib/bookingSlots';
+import { endedSlot, slotStartMin } from '@/app/lib/bookingSlots';
 import { findBlockingConflicts } from '@/app/lib/bookingConflicts';
 import { getSiteSettings } from '@/app/lib/settings.server';
-import { bookingPeople, bookingRuleError, calculateBookingPrice, getCourt } from '@/app/lib/pricing';
+import { bookingPeople, bookingRuleError, calculateBookingPrice, DECORATION_KEY, EVENTS_SPORT, extraFor, getCourt } from '@/app/lib/pricing';
 import { rememberCustomer } from '@/app/lib/customers.server';
 
 function parseTimeSlots(timeSlot?: string, timeSlots?: string[]): string[] {
@@ -58,6 +58,11 @@ function splitCrossMidnightSlots(slots: string[]): {
 
 const BADMINTON_COURTS = ['S1', 'S2', 'S3'];
 const TIME_PASSED = 'That time has already passed. Please choose a later time.';
+// Every sport is booked in half-hour slots ("18:00 - 18:30"). Anything else — a page left open
+// from before functions moved to start + length — would be priced and blocked wrongly.
+const STALE_PAGE = 'Please refresh the page and choose the time again.';
+const badSlot = (slots: string[]) => slots.some((slot) => slotStartMin(slot) === null);
+const EVENT_TYPES: string[] = (Booking as any).schema.path('eventType').enumValues;
 const newReference = (prefix: string) => `${prefix}_${Date.now()}_${Math.random().toString(36).substr(2, 6).toUpperCase()}`;
 
 interface GroupLine {
@@ -99,6 +104,9 @@ async function createGroupBooking(opts: {
     }
     const slots = parseTimeSlots(undefined, raw?.timeSlots);
     const nextSlots = parseTimeSlots(undefined, raw?.nextDayTimeSlots);
+    if (badSlot([...slots, ...nextSlots])) {
+      return NextResponse.json({ success: false, message: STALE_PAGE }, { status: 400 });
+    }
     if (slots.length + nextSlots.length > 0) lines.push({ court, slots, nextSlots });
   }
   if (lines.length === 0) {
@@ -301,6 +309,9 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
+    if (badSlot([...parsedSlots, ...parsedNextDaySlots])) {
+      return NextResponse.json({ success: false, message: STALE_PAGE }, { status: 400 });
+    }
 
     // Price is always calculated on the server from the owner's settings;
     // only an admin may override it (e.g. a negotiated rate).
@@ -326,8 +337,30 @@ export async function POST(request: NextRequest) {
     }
     const price = calculateBookingPrice(settings, priceInput);
     const players = courtPrice.perPerson ? bookingPeople(courtPrice, people) : undefined;
+
+    // Decoration with a function: optional, at the price in Settings (0 = to be agreed). The owner
+    // may type the amount agreed with the customer.
+    const decorationWanted = Boolean(extraFor(settings, DECORATION_KEY, sport)) && Number(extras?.[DECORATION_KEY]) > 0;
+    const agreedDecoration = Number(body.decorationAmount);
+    const decorationAmount = !decorationWanted
+      ? 0
+      : isAdmin && body.decorationAmount !== undefined && body.decorationAmount !== null && body.decorationAmount !== '' && Number.isFinite(agreedDecoration) && agreedDecoration >= 0
+        ? Math.round(agreedDecoration)
+        : price!.decoration;
+    const computedTotal = price!.total - price!.decoration + decorationAmount;
+
     const adminPrice = Number(requestedPrice);
-    const totalPrice = isAdmin && Number.isFinite(adminPrice) && adminPrice >= 0 ? adminPrice : price!.total;
+    const totalPrice = isAdmin && Number.isFinite(adminPrice) && adminPrice >= 0 ? adminPrice : computedTotal;
+
+    // What the function is, as asked on the booking form
+    const eventFields = sport === EVENTS_SPORT
+      ? {
+          eventType: EVENT_TYPES.includes(customerInfo.eventType) ? customerInfo.eventType : undefined,
+          specialRequirements: String(customerInfo.specialRequirements || '').trim().slice(0, 1000) || undefined,
+          totalHours: price!.hours,
+          ...(decorationWanted && { decoration: true, decorationAmount }),
+        }
+      : {};
 
     const bookingDate = getISTDayStart(date);
     const todayStart = getISTTodayStart();
@@ -394,6 +427,7 @@ export async function POST(request: NextRequest) {
         nextDayTimeSlots: parsedNextDaySlots,
         court: court || undefined,
         players,
+        ...eventFields,
         customerName: customerInfo.name,
         customerEmail: customerInfo.email,
         customerPhone: customerInfo.phone,
@@ -423,6 +457,8 @@ export async function POST(request: NextRequest) {
           timeSlots: booking.timeSlots,
           nextDayTimeSlots: booking.nextDayTimeSlots,
           totalAmount: booking.totalAmount,
+          decoration: booking.decoration,
+          decorationAmount: booking.decorationAmount,
           bookingStatus: booking.bookingStatus,
           paymentStatus: booking.paymentStatus
         }
@@ -476,6 +512,7 @@ export async function POST(request: NextRequest) {
       nextDayTimeSlots: secondarySlots,
       court: court || undefined, // Include court for Shuttle Badminton
       players,
+      ...eventFields,
       customerName: customerInfo.name,
       customerEmail: customerInfo.email,
       customerPhone: customerInfo.phone,
@@ -506,6 +543,8 @@ export async function POST(request: NextRequest) {
         timeSlots: booking.timeSlots, // Use timeSlots (plural) from the model
         nextDayTimeSlots: booking.nextDayTimeSlots,
         totalAmount: booking.totalAmount,
+        decoration: booking.decoration,
+        decorationAmount: booking.decorationAmount,
         bookingStatus: booking.bookingStatus, // Use bookingStatus from the model
         paymentStatus: booking.paymentStatus
       }

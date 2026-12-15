@@ -24,6 +24,7 @@ import {
 import { Add, DeleteOutline, Save } from "@mui/icons-material";
 import QRCode from "react-qr-code";
 import {
+  DECORATION_KEY,
   DEFAULT_SETTINGS,
   SiteSettings,
   withDefaults,
@@ -267,7 +268,6 @@ export default function AdminSettingsPage() {
                       </Grid>
                     </>
                   )}
-                  {!c.perHour && (
                     <Grid item xs={12} data-testid={`blocked-${c.sport}`}>
                       <Typography variant="body2" fontWeight={600}>Hours customers can&apos;t book</Typography>
                       <Typography variant="caption" color="text.secondary" component="div">
@@ -289,7 +289,6 @@ export default function AdminSettingsPage() {
                         Add hours
                       </Button>
                     </Grid>
-                  )}
                   <Grid item xs={12}>
                     <TextField size="small" fullWidth label="Note shown with the price (optional)" placeholder="e.g. per court, up to 4 players"
                       value={c.note || ""} onChange={(e) => update((d) => { d.courts[i].note = e.target.value.slice(0, 60); })} />
@@ -321,10 +320,15 @@ export default function AdminSettingsPage() {
           <Grid container spacing={1.5}>
             {s.extras.map((e, i) => (
               <Grid item xs={6} key={e.key}>
-                <MoneyField label={`${e.name} (each)`} value={e.price} onChange={(n) => update((d) => { d.extras[i].price = n; })} />
+                <MoneyField label={e.key === DECORATION_KEY ? `${e.name} (per function)` : `${e.name} (each)`} value={e.price} onChange={(n) => update((d) => { d.extras[i].price = n; })} />
               </Grid>
             ))}
           </Grid>
+          {s.extras.some((e) => e.key === DECORATION_KEY) && (
+            <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.75 }}>
+              Decoration is an optional add-on for Functions and Events. Leave it at 0 if the price is agreed each time: customers can still ask for it, and you type the amount on the booking.
+            </Typography>
+          )}
         </Section>
 
         <Section title="Holidays" subtitle="Public and local holidays are charged at the weekend price. Add festivals each year (Pongal, Ramzan, Vinayakar Chathurthi, Deepavali…).">

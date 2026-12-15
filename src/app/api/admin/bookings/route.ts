@@ -7,7 +7,7 @@ import { canManageBookings, canSeeMoney } from '@/app/lib/roles';
 import { requireRole } from '@/app/lib/roles.server';
 
 // Money fields a coach never receives or changes
-const MONEY_FIELDS = '-totalAmount -refundAmount -paymentId -paymentMethod -transactionId -utr -paidOn -receivedBy';
+const MONEY_FIELDS = '-totalAmount -decorationAmount -refundAmount -paymentId -paymentMethod -transactionId -utr -paidOn -receivedBy';
 
 // GET - Fetch all bookings (admin sees everything; a coach sees bookings without amounts)
 export async function GET(req: NextRequest) {
