@@ -31,8 +31,7 @@
   } from '@mui/material';
   import { ContentCopy } from '@mui/icons-material';
   import UpiPaymentDialog from "../../components/UpiPaymentDialog";
-  import { useSiteSettings } from "../../hooks/useSiteSettings";
-  import { sportRules } from "../../lib/tournamentSports";
+  import { entryFee, sportRules } from "../../lib/tournamentSports";
 
   interface Tournament {
     _id: string;
@@ -54,7 +53,6 @@
     const [alert, setAlert] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
     const [result, setResult] = useState<any>(null);
     const [payFor, setPayFor] = useState<{ id: string; fee: number; tournament: string } | null>(null);
-    const { settings } = useSiteSettings();
     const alertRef = useRef<HTMLDivElement>(null);
     const [validationSnack, setValidationSnack] = useState<string | null>(null);
 
@@ -141,9 +139,9 @@
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    const registrationFee = Number((selectedTournament as any)?.registrationFee) > 0
-      ? Number((selectedTournament as any).registrationFee)
-      : settings.tournamentDefaultFee;
+    // The tournament's own fee; 0 is a free event and nothing about payment is asked
+    const registrationFee = entryFee(selectedTournament as any);
+    const free = Boolean(selectedTournament) && registrationFee === 0;
 
     const handleCopy = async (text: string, successMessage: string) => {
       try {
@@ -182,7 +180,7 @@
             sex: rules.team ? undefined : formData.sex,
             ageCategory: formData.ageCategory,
             eventType: formData.eventType,
-            paymentChoice: formData.paymentChoice,
+            paymentChoice: free ? undefined : formData.paymentChoice,
           }),
         });
 
@@ -393,19 +391,27 @@
                   </FormControl>
                 </Grid>
 
-                <Grid item xs={12}>
-                  <FormControl>
-                    <FormLabel sx={{ color: 'text.primary', fontWeight: 600 }}>Payment</FormLabel>
-                    <RadioGroup
-                      row
-                      value={formData.paymentChoice}
-                      onChange={(e) => setFormData((prev) => ({ ...prev, paymentChoice: e.target.value }))}
-                    >
-                      <FormControlLabel value="pay_now" control={<Radio />} label={`Pay ₹${registrationFee} now by UPI`} />
-                      <FormControlLabel value="pay_later" control={<Radio />} label="Pay at venue" />
-                    </RadioGroup>
-                  </FormControl>
-                </Grid>
+                {free ? (
+                  <Grid item xs={12}>
+                    <Alert severity="success" icon={false} sx={{ fontWeight: 700 }}>
+                      Free entry — there is nothing to pay.
+                    </Alert>
+                  </Grid>
+                ) : selectedTournament ? (
+                  <Grid item xs={12}>
+                    <FormControl>
+                      <FormLabel sx={{ color: 'text.primary', fontWeight: 600 }}>Payment</FormLabel>
+                      <RadioGroup
+                        row
+                        value={formData.paymentChoice}
+                        onChange={(e) => setFormData((prev) => ({ ...prev, paymentChoice: e.target.value }))}
+                      >
+                        <FormControlLabel value="pay_now" control={<Radio />} label={`Pay ₹${registrationFee} now by UPI`} />
+                        <FormControlLabel value="pay_later" control={<Radio />} label="Pay at venue" />
+                      </RadioGroup>
+                    </FormControl>
+                  </Grid>
+                ) : null}
 
                 <Grid item xs={12}>
                   <Button
@@ -418,16 +424,18 @@
                   >
                     {submitting ? 'Submitting...' : 'Submit Registration'}
                   </Button>
-                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', textAlign: 'center', mt: 1 }}>
-                    Registration Fee: ₹{registrationFee}
-                  </Typography>
+                  {selectedTournament && (
+                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block', textAlign: 'center', mt: 1 }}>
+                      {free ? 'Registration Fee: Free' : `Registration Fee: ₹${registrationFee}`}
+                    </Typography>
+                  )}
                 </Grid>
               </Grid>
             )}
 
             {result && (
               <Alert severity="success" sx={{ mt: 1 }}>
-                Registration ID: {result.registrationId} | Payment: {result.paymentChoice === 'pay_now' ? 'UPI' : 'At venue'} | {result.category}
+                Registration ID: {result.registrationId} | {Number(result.registrationFee) > 0 ? `Payment: ${result.paymentChoice === 'pay_now' ? 'UPI' : 'At venue'}` : 'Free entry — nothing to pay'} | {result.category}
               </Alert>
             )}
 

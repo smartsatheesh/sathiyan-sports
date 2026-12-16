@@ -2,8 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { connectToMongoose } from '../../../server/mongodb';
 import Tournament from '../../../models/Tournament';
 import Player from '../../../models/Player';
-import { getSiteSettings } from '@/app/lib/settings.server';
-import { divisionFor, sportRules } from '@/app/lib/tournamentSports';
+import { divisionFor, entryFee, sportRules } from '@/app/lib/tournamentSports';
 
 export async function POST(request: NextRequest) {
   try {
@@ -23,7 +22,7 @@ export async function POST(request: NextRequest) {
       paymentChoice,
     } = body;
 
-    if (!tournamentId || !name || !phone || !ageCategory || !paymentChoice) {
+    if (!tournamentId || !name || !phone || !ageCategory) {
       return NextResponse.json(
         { success: false, error: 'Missing required fields' },
         { status: 400 }
@@ -33,13 +32,6 @@ export async function POST(request: NextRequest) {
     if (sex && !['Male', 'Female', 'Other'].includes(sex)) {
       return NextResponse.json(
         { success: false, error: 'Invalid sex value' },
-        { status: 400 }
-      );
-    }
-
-    if (!['pay_now', 'pay_later'].includes(paymentChoice)) {
-      return NextResponse.json(
-        { success: false, error: 'Invalid payment choice' },
         { status: 400 }
       );
     }
@@ -57,6 +49,17 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { success: false, error: 'Tournament not found' },
         { status: 404 }
+      );
+    }
+
+    // The fee is the tournament's own. A tournament at 0 is free: no payment choice is asked
+    // for and none is stored, and the registration owes nothing.
+    const registrationFee = entryFee(tournament);
+    const free = registrationFee === 0;
+    if (!free && !['pay_now', 'pay_later'].includes(paymentChoice)) {
+      return NextResponse.json(
+        { success: false, error: 'Please choose how you will pay' },
+        { status: 400 }
       );
     }
 
@@ -119,12 +122,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Fee comes from the tournament (or the default in settings); payment proof is
-    // submitted separately via /api/payments and confirmed by an admin.
-    const registrationFee = Number(tournament.registrationFee) > 0
-      ? Number(tournament.registrationFee)
-      : (await getSiteSettings()).tournamentDefaultFee;
-
+    // For a paid tournament the payment proof is submitted separately via /api/payments and
+    // confirmed by an admin.
     const player = new Player({
       tournamentId,
       name: String(name).trim(),
@@ -139,10 +138,10 @@ export async function POST(request: NextRequest) {
       eventType: event,
       isRegisteredUser: false,
       registrationFee,
-      paymentChoice,
+      paymentChoice: free ? undefined : paymentChoice,
       registrationSource: 'public',
       registeredAt: new Date(),
-      paymentStatus: 'pending',
+      paymentStatus: free ? 'completed' : 'pending',
     });
 
     await player.save();
@@ -159,7 +158,8 @@ export async function POST(request: NextRequest) {
         category: player.category,
         eventType: event,
         registrationFee,
-        paymentChoice,
+        free,
+        paymentChoice: free ? null : paymentChoice,
         paymentStatus: player.paymentStatus,
       },
     });

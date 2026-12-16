@@ -155,6 +155,17 @@ export const ALL_EVENT_TYPES = Array.from(new Set(['Team', ...SPORT_KEYS.flatMap
 export const divisionFor = (sport: string | undefined, ageCategory: string, eventType?: string) =>
   sportRules(sport).divisionByEvent && eventType ? `${eventType} · ${ageCategory}` : ageCategory;
 
+/**
+ * What one registration for this tournament costs: exactly its Registration Fee. 0 (or none)
+ * is a free event — no payment is asked, at registration or afterwards. The "default entry
+ * fee" in Settings only fills the Registration Fee box of a new tournament; it is never a
+ * fallback for a tournament saved at 0.
+ */
+export const entryFee = (tournament?: { registrationFee?: number | null } | null): number => {
+  const fee = Number(tournament?.registrationFee);
+  return Number.isFinite(fee) && fee > 0 ? fee : 0;
+};
+
 export const SCORE_LABEL: Record<SportRules['scoring'], string> = { sets: 'Sets', goals: 'Goals', runs: 'Runs', points: 'Points' };
 
 /** Every group a registration can be placed in for this sport (admin edit dropdowns). */

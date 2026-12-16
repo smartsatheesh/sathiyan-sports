@@ -52,6 +52,8 @@ interface RegistrationRow {
   category: string;
   eventType: string;
   registrationFee: number;
+  /** No fee: nothing to pay */
+  free?: boolean;
   paymentChoice: 'pay_now' | 'pay_later';
   paymentStatus: 'pending' | 'completed' | 'failed';
   transactionId: string;
@@ -331,20 +333,26 @@ export default function AdminTournamentRegistrationsPage() {
                     <TableCell>{row.sex}</TableCell>
                     <TableCell>{row.category}</TableCell>
                     <TableCell>{row.eventType}</TableCell>
-                    <TableCell>₹{row.registrationFee || 499}</TableCell>
+                    <TableCell>{row.free ? 'Free' : `₹${row.registrationFee}`}</TableCell>
                     <TableCell>
-                      <Chip
-                        size="small"
-                        color={row.paymentChoice === 'pay_now' ? 'success' : 'warning'}
-                        label={row.paymentChoice === 'pay_now' ? 'Pay Now' : 'Pay Later'}
-                      />
+                      {row.free ? '—' : (
+                        <Chip
+                          size="small"
+                          color={row.paymentChoice === 'pay_now' ? 'success' : 'warning'}
+                          label={row.paymentChoice === 'pay_now' ? 'Pay Now' : 'Pay Later'}
+                        />
+                      )}
                     </TableCell>
                     <TableCell>
-                      <Chip
-                        size="small"
-                        color={row.paymentStatus === 'completed' ? 'success' : row.paymentStatus === 'failed' ? 'error' : 'warning'}
-                        label={row.paymentStatus}
-                      />
+                      {row.free ? (
+                        <Chip size="small" color="success" variant="outlined" label="nothing to pay" />
+                      ) : (
+                        <Chip
+                          size="small"
+                          color={row.paymentStatus === 'completed' ? 'success' : row.paymentStatus === 'failed' ? 'error' : 'warning'}
+                          label={row.paymentStatus}
+                        />
+                      )}
                     </TableCell>
                     <TableCell>{row.transactionId || '-'}</TableCell>
                   </TableRow>

@@ -75,6 +75,8 @@ export async function GET(req: NextRequest) {
 
     const normalized = registrations.map((item: any) => {
       const inferredChoice = item.paymentChoice || (item.paymentStatus === 'completed' ? 'pay_now' : 'pay_later');
+      // A registration with no fee owes nothing, whatever its stored payment fields say
+      const free = !(Number(item.registrationFee) > 0);
       return {
         id: String(item._id),
         tournamentId: item.tournamentId?._id ? String(item.tournamentId._id) : '',
@@ -92,6 +94,7 @@ export async function GET(req: NextRequest) {
         category: item.category || '-',
         eventType: item.eventType || '-',
         registrationFee: Number(item.registrationFee || 0),
+        free,
         paymentChoice: inferredChoice,
         paymentStatus: item.paymentStatus || 'pending',
         transactionId: item.transactionId || item.championshipId || '-',
@@ -137,8 +140,8 @@ export async function GET(req: NextRequest) {
         row.category,
         row.eventType,
         row.registrationFee,
-        row.paymentChoice,
-        row.paymentStatus,
+        row.free ? 'free' : row.paymentChoice,
+        row.free ? 'free' : row.paymentStatus,
         row.transactionId,
         row.registrationSource,
       ]);
@@ -156,10 +159,12 @@ export async function GET(req: NextRequest) {
 
     const summary = {
       total: normalized.length,
-      payNow: normalized.filter((r: any) => r.paymentChoice === 'pay_now').length,
-      payLater: normalized.filter((r: any) => r.paymentChoice === 'pay_later').length,
-      completed: normalized.filter((r: any) => r.paymentStatus === 'completed').length,
-      pending: normalized.filter((r: any) => r.paymentStatus === 'pending').length,
+      // free entries have nothing to pay: they are settled, never "pay now / pay later / pending"
+      payNow: normalized.filter((r: any) => !r.free && r.paymentChoice === 'pay_now').length,
+      payLater: normalized.filter((r: any) => !r.free && r.paymentChoice === 'pay_later').length,
+      completed: normalized.filter((r: any) => r.free || r.paymentStatus === 'completed').length,
+      pending: normalized.filter((r: any) => !r.free && r.paymentStatus === 'pending').length,
+      free: normalized.filter((r: any) => r.free).length,
     };
 
     return NextResponse.json({
@@ -216,7 +221,7 @@ export async function PATCH(req: NextRequest) {
     if (updates.registrationFee !== undefined) {
       const fee = Number(updates.registrationFee);
       if (!Number.isFinite(fee) || fee < 0) {
-        return NextResponse.json({ success: false, error: 'Fee must be a positive amount' }, { status: 400 });
+        return NextResponse.json({ success: false, error: 'Fee cannot be negative (0 = free entry)' }, { status: 400 });
       }
       sanitized.registrationFee = fee;
     }

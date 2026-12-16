@@ -102,6 +102,9 @@ export async function submitPaymentProof(kind: PaymentKind, refId: string, rawUt
 
   await connectToMongoose();
   const target = await loadTarget(kind, refId);
+  if (kind === "tournament" && !(target.amount > 0)) {
+    throw new PaymentError("This registration is free: there is nothing to pay", 409);
+  }
   if (target.alreadyPaid) throw new PaymentError("This is already marked as paid", 409);
 
   const pending = await (Payment.findOne as any)({ kind, refId, status: "submitted" }).lean();

@@ -61,6 +61,7 @@ import LeagueTable from '../../components/LeagueTable';
 import { FORMAT_LABELS, TournamentFormat, qualifierCount } from '../../lib/league';
 import { canEditTournaments } from '../../lib/roles';
 import { SCORE_LABEL, SPORT_KEYS, TOURNAMENT_SPORTS, divisionOptions, sportRules } from '../../lib/tournamentSports';
+import { useSiteSettings } from '../../hooks/useSiteSettings';
 
 interface Tournament {
   _id: string;
@@ -141,6 +142,8 @@ interface RegistrationRow {
   category: string;
   eventType: string;
   registrationFee: number;
+  /** No fee: nothing to pay (the tournament is free, or the owner waived this entry) */
+  free?: boolean;
   paymentChoice: 'pay_now' | 'pay_later';
   paymentStatus: 'pending' | 'completed' | 'failed';
   transactionId: string;
@@ -176,6 +179,8 @@ export default function AdminTournamentDashboard() {
   const [regAlert, setRegAlert] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
   const [regRows, setRegRows] = useState<RegistrationRow[]>([]);
   const [regSummary, setRegSummary] = useState<RegSummary>({ total: 0, payNow: 0, payLater: 0, completed: 0, pending: 0 });
+  // Settings → Tournaments → default entry fee: what a new tournament's Registration Fee starts at
+  const { settings } = useSiteSettings();
   const [regFilters, setRegFilters] = useState({
     tournamentId: 'all',
     paymentChoice: 'all',
@@ -620,7 +625,8 @@ export default function AdminTournamentDashboard() {
       sport: 'badminton',
       type: 'doubles',
       description: '',
-      registrationFee: 0,
+      // a new tournament starts at the default fee; the owner types 0 for a free event
+      registrationFee: settings.tournamentDefaultFee,
       prizePool: 0,
       maxParticipants: 32,
       registrationDeadline: '',
@@ -1341,12 +1347,14 @@ export default function AdminTournamentDashboard() {
                       <TableCell>{row.sex}</TableCell>
                       <TableCell>{row.category}</TableCell>
                       <TableCell>{row.eventType}</TableCell>
-                      <TableCell>₹{row.registrationFee || 499}</TableCell>
+                      <TableCell>{row.free ? 'Free' : `₹${row.registrationFee}`}</TableCell>
                       <TableCell>
-                        <Chip size="small" color={row.paymentChoice === 'pay_now' ? 'success' : 'warning'} label={row.paymentChoice === 'pay_now' ? 'Pay Now' : 'Pay Later'} />
+                        {row.free ? '—' : <Chip size="small" color={row.paymentChoice === 'pay_now' ? 'success' : 'warning'} label={row.paymentChoice === 'pay_now' ? 'Pay Now' : 'Pay Later'} />}
                       </TableCell>
                       <TableCell>
-                        <Chip size="small" color={row.paymentStatus === 'completed' ? 'success' : row.paymentStatus === 'failed' ? 'error' : 'warning'} label={row.paymentStatus} />
+                        {row.free
+                          ? <Chip size="small" color="success" variant="outlined" label="nothing to pay" />
+                          : <Chip size="small" color={row.paymentStatus === 'completed' ? 'success' : row.paymentStatus === 'failed' ? 'error' : 'warning'} label={row.paymentStatus} />}
                       </TableCell>
                       <TableCell>{row.transactionId || '-'}</TableCell>
                       <TableCell>
@@ -1439,7 +1447,7 @@ export default function AdminTournamentDashboard() {
                 </Grid>
               )}
               <Grid item xs={12} md={6}>
-                <TextField fullWidth label="Registration fee" type="number" value={Number.isFinite(regEditRow.registrationFee) ? regEditRow.registrationFee : ''} onChange={(e) => setRegEditRow((p) => p ? { ...p, registrationFee: e.target.value === '' ? NaN : Number(e.target.value) } : p)} inputProps={{ min: 0, inputMode: 'numeric' }} InputProps={{ startAdornment: <InputAdornment position="start">₹</InputAdornment> }} />
+                <TextField fullWidth label="Registration fee" helperText="0 = free entry" type="number" value={Number.isFinite(regEditRow.registrationFee) ? regEditRow.registrationFee : ''} onChange={(e) => setRegEditRow((p) => p ? { ...p, registrationFee: e.target.value === '' ? NaN : Number(e.target.value) } : p)} inputProps={{ min: 0, inputMode: 'numeric' }} InputProps={{ startAdornment: <InputAdornment position="start">₹</InputAdornment> }} />
               </Grid>
               <Grid item xs={12} md={6}>
                 <FormControl fullWidth>
@@ -1642,7 +1650,10 @@ export default function AdminTournamentDashboard() {
                 label="Registration Fee"
                 type="number"
                 value={tournamentForm.registrationFee}
-                onChange={(e) => setTournamentForm({ ...tournamentForm, registrationFee: parseInt(e.target.value) || 0 })}
+                onChange={(e) => setTournamentForm({ ...tournamentForm, registrationFee: Math.max(0, parseInt(e.target.value) || 0) })}
+                inputProps={{ min: 0, inputMode: 'numeric' }}
+                InputProps={{ startAdornment: <InputAdornment position="start">₹</InputAdornment> }}
+                helperText={tournamentForm.registrationFee > 0 ? '0 = free entry' : 'Free entry: nobody is asked to pay'}
               />
             </Grid>
             <Grid item xs={6} md={3}>

@@ -367,7 +367,7 @@ export default function AdminSettingsPage() {
           </Stack>
         </Section>
 
-        <Section title="Tournaments" subtitle="Used when a tournament does not have its own entry fee.">
+        <Section title="Tournaments" subtitle="Fills the Registration Fee box when you create a tournament. A tournament saved with a fee of 0 is free: nobody is asked to pay.">
           <Box sx={{ maxWidth: 240 }}>
             <MoneyField label="Default entry fee" value={s.tournamentDefaultFee} onChange={(n) => update((d) => { d.tournamentDefaultFee = n; })} />
           </Box>

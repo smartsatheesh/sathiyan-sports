@@ -5,6 +5,7 @@ import Player from '../../../../models/Player';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../lib/authConfig';
 import { sessionUser } from '@/app/lib/roles.server';
+import { entryFee } from '@/app/lib/tournamentSports';
 
 export async function POST(
   request: NextRequest,
@@ -93,8 +94,9 @@ export async function POST(
       phone: user.phone,
       partner: partner || null,
       category: category || tournament.category,
-      registrationFee: tournament.registrationFee,
-      paymentStatus: tournament.registrationFee > 0 ? 'pending' : 'completed'
+      // the tournament's own fee; a free tournament (0) owes nothing
+      registrationFee: entryFee(tournament),
+      paymentStatus: entryFee(tournament) > 0 ? 'pending' : 'completed'
     });
 
     await newPlayer.save();
