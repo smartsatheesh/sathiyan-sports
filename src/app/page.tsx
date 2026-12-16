@@ -38,7 +38,7 @@ import Footer from "./components/Footer";
 import ClubHome from "./club/[slug]/ClubHome";
 import { useTenant } from "./components/TenantProvider";
 import FeaturesSection from "./components/FeaturesSection";
-import { HERO_SCENES } from "./components/landing/HeroScene";
+import { FIRST_3D_INDEX, HERO_SCENES } from "./components/landing/HeroScene";
 import { setFilmSound } from "./components/landing/HeroVideo";
 import ScrambleText from "./components/landing/ScrambleText";
 import ScrollBalls from "./components/landing/ScrollBalls";
@@ -175,9 +175,15 @@ function SathiyanHome() {
   const [load3D, setLoad3D] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
   const [freeze, setFreeze] = useState<number | undefined>(undefined);
-  // The club film (the last hero scene) plays silent until the visitor taps for sound: no
-  // browser lets a page start sound by itself. Once on, it stays on for the visit.
+  // The club film (the first hero scene) plays with sound unless the visitor mutes it
+  // (`filmMuted`). `filmSound` is what is really happening: a browser lets a page start sound
+  // only once the visitor has tapped or clicked it, so until then the film is silent and the
+  // first tap anywhere — or the "Tap for sound" button — switches it on.
+  const [filmMuted, setFilmMuted] = useState(false);
   const [filmSound, setFilmSoundOn] = useState(false);
+  // The film is on the stage: on desktop the headline steps aside, as the film is centred and
+  // ends on the club's name itself
+  const [filmShowing, setFilmShowing] = useState(false);
   const [stats, setStats] = useState<{ totalUsers: number; totalBookings: number; totalEvents: number } | null>(null);
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -194,6 +200,8 @@ function SathiyanHome() {
     const params = new URLSearchParams(window.location.search);
     const s = Number(params.get("scene"));
     if (params.has("scene") && s >= 0 && s < HERO_SCENES.length) setSceneIndex(s);
+    // Less motion asked for: open on a 3D scene's still frame instead of the film
+    else if (mq.matches) setSceneIndex(FIRST_3D_INDEX);
     if (params.has("t")) setFreeze(Number(params.get("t")));
 
     // Load the 3D stage once the browser is idle so text and buttons appear first
@@ -212,10 +220,13 @@ function SathiyanHome() {
   const nextScene = useCallback(() => setSceneIndex((i) => (i + 1) % HERO_SCENES.length), []);
   const toggleFilmSound = () => {
     const want = !filmSound;
+    if (!reducedMotion) setFilmMuted(!want);
     setFilmSoundOn(want);
     // The video is switched inside this tap; a browser that refuses gets the button put back
     setFilmSound(want, reducedMotion).then((on) => { if (on !== want) setFilmSoundOn(on); });
   };
+
+  const filmOnStage = filmShowing && Boolean(HERO_SCENES[sceneIndex].film);
 
   const whatsapp = `https://wa.me/${waNumber(settings.whatsappNumber)}?text=${encodeURIComponent("Hi Sathiyan Sports! I'd like to know more.")}`;
   const programs = settings.membership.programs;
@@ -244,7 +255,7 @@ function SathiyanHome() {
         {/* 3D stage: its own block on phones, full-bleed behind the text on desktop */}
         <Box sx={{ position: { xs: "relative", md: "absolute" }, inset: { md: 0 }, height: { xs: "46svh", md: "auto" }, minHeight: { xs: 300 }, flexShrink: 0 }}>
           {load3D && (
-            <HeroScene index={sceneIndex} onFinished={nextScene} still={reducedMotion} freezeAt={freeze} filmSound={filmSound} onFilmSoundChange={setFilmSoundOn} />
+            <HeroScene index={sceneIndex} onFinished={nextScene} still={reducedMotion} freezeAt={freeze} filmWantSound={!filmMuted} filmSound={filmSound} onFilmSoundChange={setFilmSoundOn} onFilmShowing={setFilmShowing} />
           )}
           <Box
             sx={{
@@ -268,6 +279,7 @@ function SathiyanHome() {
               label={filmSound ? "Sound on" : reducedMotion ? "Play with sound" : "Tap for sound"}
               onClick={toggleFilmSound}
               aria-pressed={filmSound}
+              data-film-sound=""
               sx={{
                 bgcolor: filmSound ? "rgba(0,0,0,0.45)" : GOLD,
                 color: filmSound ? "#fff" : NAVY,
@@ -296,6 +308,16 @@ function SathiyanHome() {
         </Stack>
 
         <Container maxWidth="lg" sx={{ position: "relative", zIndex: 2, pt: { xs: 1, md: 0 }, pb: { xs: 4, md: 8 } }}>
+          {/* On desktop the stage lies behind this text: while the club film is on it, the
+              place, headline and line of text fade out (the film shows the logo and the club's
+              name in the middle) and the three buttons stay. On phones the stage is above. */}
+          <Box
+            sx={{
+              transition: "opacity 0.5s ease, visibility 0.5s",
+              opacity: { md: filmOnStage ? 0 : 1 },
+              visibility: { md: filmOnStage ? "hidden" : "visible" },
+            }}
+          >
           <Chip
             icon={<LocationOn sx={{ color: `${GOLD} !important` }} />}
             label="Perungudi, Madurai"
@@ -317,6 +339,7 @@ function SathiyanHome() {
           <Typography sx={{ mt: 2, maxWidth: 560, fontSize: { xs: "1.05rem", md: "1.25rem" }, opacity: 0.92 }}>
             Football, cricket and badminton under floodlights, plus yoga, karate, taekwondo and silambam — coaching for kids and adults, courts by the hour, and a venue for your big day.
           </Typography>
+          </Box>
           <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ mt: 3, maxWidth: { xs: "100%", sm: "none" } }}>
             <Button component={Link} href="/bookslot" size="large" variant="contained" endIcon={<ArrowForward />}
               sx={{ bgcolor: ORANGE, "&:hover": { bgcolor: "#e65100" }, py: 1.5, px: 3.5, fontWeight: 800, fontSize: "1.05rem", borderRadius: 3 }}>

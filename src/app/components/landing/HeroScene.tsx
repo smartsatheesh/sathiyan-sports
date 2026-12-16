@@ -25,25 +25,33 @@ interface HeroEntry {
 }
 
 export const HERO_SCENES: readonly HeroEntry[] = [
+  // The page opens on the club's film, then the three plays; the rotation comes back to it.
+  { key: "club", caption: "Sathiyan ⚡", film: true, duration: 11 },
   { key: "football", caption: "SIUUU! ⚽", Scene: FootballScene, duration: FOOTBALL_DURATION },
   { key: "badminton", caption: "Jump smash! 🏸", Scene: BadmintonScene, duration: BADMINTON_DURATION },
   { key: "cricket", caption: "That's a SIX! 🏏", Scene: CricketScene, duration: CRICKET_DURATION },
-  { key: "club", caption: "Sathiyan ⚡", film: true, duration: 11 },
 ];
 const FILM_INDEX = HERO_SCENES.findIndex((s) => s.film);
+/** Where a visitor who asked their device for less motion starts: a 3D scene's still frame,
+    as the film would only be a still logo. */
+export const FIRST_3D_INDEX = Math.max(0, HERO_SCENES.findIndex((s) => s.Scene));
 
 interface HeroSceneProps {
   index: number;
   onFinished: () => void;
   still: boolean;
   freezeAt?: number;
-  /** The visitor switched the film's sound on (the button is in the page's caption row) */
+  /** The film's sound is wanted — it is, unless the visitor muted it (button in the caption row) */
+  filmWantSound: boolean;
+  /** The film's sound is really on (a browser allows it only once the visitor has tapped the page) */
   filmSound: boolean;
   onFilmSoundChange: (on: boolean) => void;
+  /** The film (or its still) is on the stage: the page moves its headline out of the way */
+  onFilmShowing: (showing: boolean) => void;
 }
 
 // Renders the active scene; pauses it when off-screen or the tab is hidden.
-export default function HeroScene({ index, onFinished, still, freezeAt, filmSound, onFilmSoundChange }: HeroSceneProps) {
+export default function HeroScene({ index, onFinished, still, freezeAt, filmWantSound, filmSound, onFilmSoundChange, onFilmShowing }: HeroSceneProps) {
   const wrapper = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(true);
   const [pageVisible, setPageVisible] = useState(true);
@@ -113,9 +121,11 @@ export default function HeroScene({ index, onFinished, still, freezeAt, filmSoun
           onScreen={visible && pageVisible}
           still={still}
           freezeAt={freezeAt}
-          warm={index === FILM_INDEX - 1}
+          warm={(index + 1) % HERO_SCENES.length === FILM_INDEX}
+          wantSound={filmWantSound}
           sound={filmSound}
           onSoundChange={onFilmSoundChange}
+          onShowing={onFilmShowing}
           onFinished={onFinished}
         />
       )}
