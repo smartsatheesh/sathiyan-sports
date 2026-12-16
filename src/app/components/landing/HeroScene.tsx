@@ -10,23 +10,40 @@ import {
   FootballScene,
   FOOTBALL_DURATION,
   heroInput,
+  SceneProps,
 } from "./Scenes";
+import HeroVideo from "./HeroVideo";
 
-export const HERO_SCENES = [
+/** A "play" on the hero stage: a 3D scene, or the club's logo film (`film`, see HeroVideo). */
+interface HeroEntry {
+  key: string;
+  caption: string;
+  /** Seconds a 3D scene runs before the next one. The film ends on its own. */
+  duration: number;
+  Scene?: React.ComponentType<SceneProps>;
+  film?: boolean;
+}
+
+export const HERO_SCENES: readonly HeroEntry[] = [
   { key: "football", caption: "SIUUU! ⚽", Scene: FootballScene, duration: FOOTBALL_DURATION },
   { key: "badminton", caption: "Jump smash! 🏸", Scene: BadmintonScene, duration: BADMINTON_DURATION },
   { key: "cricket", caption: "That's a SIX! 🏏", Scene: CricketScene, duration: CRICKET_DURATION },
-] as const;
+  { key: "club", caption: "Sathiyan ⚡", film: true, duration: 11 },
+];
+const FILM_INDEX = HERO_SCENES.findIndex((s) => s.film);
 
 interface HeroSceneProps {
   index: number;
   onFinished: () => void;
   still: boolean;
   freezeAt?: number;
+  /** The visitor switched the film's sound on (the button is in the page's caption row) */
+  filmSound: boolean;
+  onFilmSoundChange: (on: boolean) => void;
 }
 
-// Renders the active 3D scene; pauses rendering when off-screen or the tab is hidden.
-export default function HeroScene({ index, onFinished, still, freezeAt }: HeroSceneProps) {
+// Renders the active scene; pauses it when off-screen or the tab is hidden.
+export default function HeroScene({ index, onFinished, still, freezeAt, filmSound, onFilmSoundChange }: HeroSceneProps) {
   const wrapper = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(true);
   const [pageVisible, setPageVisible] = useState(true);
@@ -67,25 +84,41 @@ export default function HeroScene({ index, onFinished, still, freezeAt }: HeroSc
     };
   }, [running]);
 
-  // Advance to the next scene when this one ends (only while actually playing)
+  // Advance to the next scene when this one ends (only while actually playing).
+  // The film tells us itself when it has ended.
   useEffect(() => {
-    if (!running) return;
+    if (!running || scene.film) return;
     const id = window.setTimeout(onFinished, scene.duration * 1000);
     return () => window.clearTimeout(id);
-  }, [running, index, scene.duration, onFinished]);
+  }, [running, index, scene.duration, scene.film, onFinished]);
 
   const { Scene } = scene;
   return (
-    <div ref={wrapper} style={{ position: "absolute", inset: 0 }} aria-hidden="true">
-      <Canvas
-        key={`${scene.key}-${running ? "run" : "pause"}`}
-        frameloop={running || freezeAt !== undefined ? "always" : "demand"}
-        dpr={[1, 1.75]}
-        camera={{ fov: 45, near: 0.1, far: 60, position: [0, 1.7, 5.5] }}
-        gl={{ antialias: true, powerPreference: "high-performance" }}
-      >
-        <Scene still={still} freezeAt={freezeAt} />
-      </Canvas>
+    // The film goes above the page's dark fade (so its club name is not dimmed), still under the headline
+    <div ref={wrapper} style={{ position: "absolute", inset: 0, zIndex: scene.film ? 1 : undefined }} aria-hidden="true">
+      {Scene && (
+        <Canvas
+          key={`${scene.key}-${running ? "run" : "pause"}`}
+          frameloop={running || freezeAt !== undefined ? "always" : "demand"}
+          dpr={[1, 1.75]}
+          camera={{ fov: 45, near: 0.1, far: 60, position: [0, 1.7, 5.5] }}
+          gl={{ antialias: true, powerPreference: "high-performance" }}
+        >
+          <Scene still={still} freezeAt={freezeAt} />
+        </Canvas>
+      )}
+      {FILM_INDEX >= 0 && (
+        <HeroVideo
+          active={Boolean(scene.film)}
+          onScreen={visible && pageVisible}
+          still={still}
+          freezeAt={freezeAt}
+          warm={index === FILM_INDEX - 1}
+          sound={filmSound}
+          onSoundChange={onFilmSoundChange}
+          onFinished={onFinished}
+        />
+      )}
     </div>
   );
 }

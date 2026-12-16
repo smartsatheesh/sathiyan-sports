@@ -24,10 +24,13 @@ import {
   Groups,
   LocationOn,
   Phone,
+  PlayArrow,
   SportsCricket,
   SportsSoccer,
   SportsTennis,
   Star,
+  VolumeOff,
+  VolumeUp,
   WhatsApp,
   EventAvailable,
 } from "@mui/icons-material";
@@ -36,6 +39,7 @@ import ClubHome from "./club/[slug]/ClubHome";
 import { useTenant } from "./components/TenantProvider";
 import FeaturesSection from "./components/FeaturesSection";
 import { HERO_SCENES } from "./components/landing/HeroScene";
+import { setFilmSound } from "./components/landing/HeroVideo";
 import ScrambleText from "./components/landing/ScrambleText";
 import ScrollBalls from "./components/landing/ScrollBalls";
 import FacilitiesShowcase from "./components/landing/FacilitiesShowcase";
@@ -171,6 +175,9 @@ function SathiyanHome() {
   const [load3D, setLoad3D] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
   const [freeze, setFreeze] = useState<number | undefined>(undefined);
+  // The club film (the last hero scene) plays silent until the visitor taps for sound: no
+  // browser lets a page start sound by itself. Once on, it stays on for the visit.
+  const [filmSound, setFilmSoundOn] = useState(false);
   const [stats, setStats] = useState<{ totalUsers: number; totalBookings: number; totalEvents: number } | null>(null);
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -203,6 +210,12 @@ function SathiyanHome() {
   }, []);
 
   const nextScene = useCallback(() => setSceneIndex((i) => (i + 1) % HERO_SCENES.length), []);
+  const toggleFilmSound = () => {
+    const want = !filmSound;
+    setFilmSoundOn(want);
+    // The video is switched inside this tap; a browser that refuses gets the button put back
+    setFilmSound(want, reducedMotion).then((on) => { if (on !== want) setFilmSoundOn(on); });
+  };
 
   const whatsapp = `https://wa.me/${waNumber(settings.whatsappNumber)}?text=${encodeURIComponent("Hi Sathiyan Sports! I'd like to know more.")}`;
   const programs = settings.membership.programs;
@@ -231,7 +244,7 @@ function SathiyanHome() {
         {/* 3D stage: its own block on phones, full-bleed behind the text on desktop */}
         <Box sx={{ position: { xs: "relative", md: "absolute" }, inset: { md: 0 }, height: { xs: "46svh", md: "auto" }, minHeight: { xs: 300 }, flexShrink: 0 }}>
           {load3D && (
-            <HeroScene index={sceneIndex} onFinished={nextScene} still={reducedMotion} freezeAt={freeze} />
+            <HeroScene index={sceneIndex} onFinished={nextScene} still={reducedMotion} freezeAt={freeze} filmSound={filmSound} onFilmSoundChange={setFilmSoundOn} />
           )}
           <Box
             sx={{
@@ -248,10 +261,29 @@ function SathiyanHome() {
 
         {/* scene caption + picker */}
         <Stack direction="row" spacing={1} alignItems="center" sx={{ position: "absolute", top: { xs: 14, md: 24 }, right: { xs: 14, md: 32 }, zIndex: 2 }}>
-          <Chip
-            label={HERO_SCENES[sceneIndex].caption}
-            sx={{ bgcolor: "rgba(0,0,0,0.45)", color: "#fff", fontWeight: 800, backdropFilter: "blur(6px)", fontSize: { xs: 13, md: 15 } }}
-          />
+          {HERO_SCENES[sceneIndex].film && load3D ? (
+            // On the club film the caption is its sound button
+            <Chip
+              icon={filmSound ? <VolumeUp /> : reducedMotion ? <PlayArrow /> : <VolumeOff />}
+              label={filmSound ? "Sound on" : reducedMotion ? "Play with sound" : "Tap for sound"}
+              onClick={toggleFilmSound}
+              aria-pressed={filmSound}
+              sx={{
+                bgcolor: filmSound ? "rgba(0,0,0,0.45)" : GOLD,
+                color: filmSound ? "#fff" : NAVY,
+                fontWeight: 800,
+                backdropFilter: "blur(6px)",
+                fontSize: { xs: 13, md: 15 },
+                "& .MuiChip-icon": { color: "inherit" },
+                "&:hover, &:focus-visible": { bgcolor: filmSound ? "rgba(0,0,0,0.6)" : "#ffd740" },
+              }}
+            />
+          ) : (
+            <Chip
+              label={HERO_SCENES[sceneIndex].caption}
+              sx={{ bgcolor: "rgba(0,0,0,0.45)", color: "#fff", fontWeight: 800, backdropFilter: "blur(6px)", fontSize: { xs: 13, md: 15 } }}
+            />
+          )}
           {HERO_SCENES.map((s, i) => (
             <Box
               key={s.key}

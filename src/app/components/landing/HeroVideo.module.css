@@ -1,0 +1,81 @@
+/* The club's logo film on the hero stage (HeroVideo.tsx).
+   The film is 16:9: the logo in the middle, the club's name under it, on a near-black stadium.
+   What matters is the middle 46% of its width and nearly all of its height — the rest is dark
+   margin. The layer behind it is the same near-black and the film's edges fade into it, so the
+   film can be any size and sit anywhere on the stage without showing a box. */
+.layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  container-type: size;
+  background: linear-gradient(180deg, #05090b 0%, #05090b 60%, #071a2e 100%);
+  animation: filmIn 0.5s ease-out;
+}
+
+@keyframes filmIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.film {
+  position: absolute;
+  display: block;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  /* Phones and tablets — the stage is a block of its own: fill it, but never so large that the
+     logo or the name is cut off (a very tall or a very wide stage). */
+  width: 100%;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 9%, #000 91%, transparent 100%),
+    linear-gradient(to bottom, transparent 0, #000 5%, #000 96%, transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-image: linear-gradient(to right, transparent 0, #000 9%, #000 91%, transparent 100%),
+    linear-gradient(to bottom, transparent 0, #000 5%, #000 96%, transparent 100%);
+  mask-composite: intersect;
+}
+
+@supports (width: 1cqw) {
+  .film {
+    width: min(max(100cqw, 177.78cqh), 200cqw, 190cqh);
+  }
+}
+
+/* Desktop — the stage is the whole hero and the headline lies over its lower left: 758px wide,
+   431px tall, its gold line starting 314px from the bottom (measured; the h1 is 5rem from 900px
+   up). Keep the film's logo and name clear of it: beside the headline when the window is wide,
+   above its gold line when it is not — whichever lets the film be larger. */
+@media (min-width: 900px) {
+  .film {
+    width: 56%;
+    left: auto;
+    right: 0;
+    top: 0;
+    transform: none;
+  }
+
+  @supports (width: 1cqw) {
+    .film {
+      --clear: 786px; /* the headline's right edge and a gap */
+      --beside: min(177.78cqh, calc((100cqw - var(--clear) - 24px) / 0.46));
+      --above: min(100cqw, calc((100cqh - 328px) / 0.54));
+      --w: max(var(--beside), var(--above));
+      /* Centre of the film. Above the headline it stays left of the caption and sound button
+         (top right); beside the headline it sits in the middle of the free space. */
+      --cx-above: calc(100cqw - 260px - 0.12 * var(--w));
+      --cx-beside: min(calc((var(--clear) + 100cqw) / 2), calc(100cqw - 0.25 * var(--w)));
+      --cx: min(var(--cx-beside), max(var(--cx-above), calc(var(--cx-above) + (var(--beside) - var(--above)) * 4)));
+      width: var(--w);
+      right: auto;
+      left: calc(var(--cx) - var(--w) / 2);
+      top: clamp(0px, calc((var(--beside) - var(--above)) * 4), calc((100cqh - var(--w) * 0.5625) / 2));
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .layer {
+    animation: none;
+  }
+}
