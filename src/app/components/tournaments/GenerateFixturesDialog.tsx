@@ -18,21 +18,24 @@ import {
   RadioGroup,
   Stack,
   TextField,
+  ToggleButton,
+  ToggleButtonGroup,
   Typography,
   useMediaQuery,
   useTheme,
 } from '@mui/material';
-import { ClubRounds, FixtureGroup, categoryOf, groupNameFor, normalizeGroups, pairAges, readClubs } from '../../lib/draw';
+import { ClubRounds, FixtureGroup, SEX_KEYS, SexKey, categoryOf, groupNameFor, normalizeGroups, normalizeSeparate, pairAges, readClubs, sexKeyOf, sexWord } from '../../lib/draw';
 import { FORMAT_LABELS, TournamentFormat } from '../../lib/league';
 import { COMPETITION_LABELS, competitionOf, defaultClubRounds, divisionOptions, sportRules } from '../../lib/tournamentSports';
 
-// The owner's "Generate Fixtures" step (/admin/tournaments → Matches). Two choices are made here
+// The owner's "Generate Fixtures" step (/admin/tournaments → Matches). Three choices are made here
 // and nowhere else: which registered categories play one set of fixtures together (Under 10 and
-// Under 11 as "Under 11"), and how the draw treats players of the same club. Untouched, it draws
-// every category by itself — as fixtures always were.
+// Under 11 as "Under 11"), whether a set of fixtures is drawn for boys and girls together or
+// separately, and how the draw treats players of the same club. Untouched, it draws every
+// category by itself with boys and girls together — as fixtures always were.
 
 interface Props {
-  tournament: { _id: string; name: string; sport: string; format?: TournamentFormat; competition?: string; fixtureGroups?: FixtureGroup[] };
+  tournament: { _id: string; name: string; sport: string; format?: TournamentFormat; competition?: string; fixtureGroups?: FixtureGroup[]; fixtureSeparate?: string[] };
   /** Matches this tournament already has, and how many of them are live or finished */
   existing: { total: number; started: number };
   onClose: () => void;
@@ -43,6 +46,7 @@ interface Props {
 interface Entry {
   category: string;
   clubName: string;
+  sex: SexKey; // boys / girls, or others when the registration says "Other" or nothing
 }
 
 interface ResultGroup {
@@ -71,6 +75,8 @@ export default function GenerateFixturesDialog({ tournament, existing, onClose, 
   const [rows, setRows] = useState<Entry[]>([]);
   // registered category → the fixtures it plays in (its own name = by itself)
   const [plays, setPlays] = useState<Record<string, string>>({});
+  // the fixtures (by name) drawn for boys and girls separately; the rest are mixed
+  const [separate, setSeparate] = useState<string[]>([]);
   const [clubRounds, setClubRounds] = useState<ClubRounds>(defaultClubRounds(tournament));
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState<{ message: string; groups: ResultGroup[]; clubRounds: ClubRounds } | null>(null);
@@ -83,11 +89,12 @@ export default function GenerateFixturesDialog({ tournament, existing, onClose, 
         const data = await res.json();
         if (!data.success) throw new Error(data.error || 'Could not load the registrations');
         if (gone) return;
-        const list: Entry[] = (data.registrations || []).map((r: any) => ({ category: categoryOf(r.category === '-' ? '' : r.category), clubName: r.clubName || '' }));
+        const list: Entry[] = (data.registrations || []).map((r: any) => ({ category: categoryOf(r.category === '-' ? '' : r.category), clubName: r.clubName || '', sex: sexKeyOf(r.sex) }));
         setRows(list);
         // start from what this tournament used last time; a category registered since then plays by itself
         const saved = normalizeGroups(tournament.fixtureGroups);
         setPlays(Object.fromEntries(Array.from(new Set(list.map((r) => r.category))).map((c) => [c, groupNameFor(c, saved)])));
+        setSeparate(normalizeSeparate(tournament.fixtureSeparate));
       } catch (e: any) {
         if (!gone) setError(e.message || 'Could not load the registrations');
       } finally {
@@ -109,17 +116,43 @@ export default function GenerateFixturesDialog({ tournament, existing, onClose, 
   }, [rows]);
   const target = (c: string) => (plays[c] || '').replace(/\s+/g, ' ').trim() || c;
 
-  // The fixtures that will be drawn: each name with the categories and entries in it
-  const fixtures = useMemo(() => {
+  // The sets of fixtures the categories make: each name with the categories, entries and the
+  // boys and girls in it
+  const bases = useMemo(() => {
     const names = Array.from(new Set(categories.map((c) => target(c.name))));
     return names.map((name) => {
       const parts = categories.filter((c) => target(c.name) === name);
-      return { name, parts, count: parts.reduce((s, c) => s + c.count, 0) };
+      const members = rows.filter((r) => target(r.category) === name);
+      const sexes = Object.fromEntries(SEX_KEYS.map((k) => [k, members.filter((r) => r.sex === k).length])) as Record<SexKey, number>;
+      return { name, parts, count: members.length, sexes };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [categories, plays]);
-  const groups: FixtureGroup[] = useMemo(() => normalizeGroups(fixtures.map((f) => ({ name: f.name, categories: f.parts.map((p) => p.name) }))), [fixtures]);
+  }, [categories, plays, rows]);
+  const groups: FixtureGroup[] = useMemo(() => normalizeGroups(bases.map((f) => ({ name: f.name, categories: f.parts.map((p) => p.name) }))), [bases]);
+  // Teams register without boys/girls, so a team sport is always drawn as one
+  const canSeparate = !rules.team;
+  const isSeparate = (name: string) => canSeparate && separate.includes(name);
+  const separated = bases.filter((b) => isSeparate(b.name)).map((b) => b.name);
+  // What will be drawn: a mixed set as it is, a separated one as boys, girls (and others)
+  const fixtures = useMemo(() => {
+    const partsOf = (name: string, sex?: SexKey) =>
+      categories
+        .filter((c) => target(c.name) === name)
+        .map((c) => ({ name: c.name, count: rows.filter((r) => r.category === c.name && (!sex || r.sex === sex)).length }))
+        .filter((p) => p.count > 0);
+    return bases.flatMap((b) =>
+      isSeparate(b.name)
+        ? SEX_KEYS.filter((k) => b.sexes[k] > 0).map((k) => ({ name: `${b.name} · ${sexWord(k, b.name)}`, base: b.name, parts: partsOf(b.name, k), count: b.sexes[k] }))
+        : [{ name: b.name, base: b.name, parts: partsOf(b.name), count: b.count }]
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bases, separate, rows, categories, canSeparate]);
   const drawable = fixtures.filter((f) => f.count >= 2);
+  const sexCount = (b: { name: string; sexes: Record<SexKey, number> }) =>
+    SEX_KEYS.filter((k) => b.sexes[k] > 0)
+      .map((k) => `${b.sexes[k]} ${k === 'others' ? 'not stated' : sexWord(k, b.name).toLowerCase()}`)
+      .join(' · ');
+  const unstated = bases.filter((b) => isSeparate(b.name)).reduce((n, b) => n + b.sexes.others, 0);
   const paired = useMemo(() => pairAges(categories.map((c) => c.name)), [categories]);
   const options = useMemo(() => Array.from(new Set([...categories.map((c) => c.name), ...divisionOptions(tournament.sport)])), [categories, tournament.sport]);
 
@@ -135,7 +168,7 @@ export default function GenerateFixturesDialog({ tournament, existing, onClose, 
       const res = await fetch(`/api/tournaments/${tournament._id}/generate-fixtures`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ force: true, groups, clubRounds }),
+        body: JSON.stringify({ force: true, groups, separate: separated, clubRounds }),
       });
       const data = await res.json().catch(() => ({}));
       if (!data.success) throw new Error(data.error || 'Could not generate the fixtures');
@@ -237,6 +270,63 @@ export default function GenerateFixturesDialog({ tournament, existing, onClose, 
                 </Stack>
               ))}
             </Stack>
+            {canSeparate && (
+              <>
+                <Typography variant="subtitle2" sx={{ mt: 2.5 }}>2. Boys and girls</Typography>
+                <Typography variant="caption" color="text.secondary" component="div" sx={{ mb: 1 }}>
+                  Each set of fixtures is drawn with boys and girls together unless you choose &quot;Separately&quot; for it: then the boys and the girls each get their own fixtures. Choose set by set — a small age group can stay together while a big one is separated.
+                </Typography>
+                <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 0.75, mb: 1.25 }}>
+                  <Chip
+                    label="All together"
+                    size="small"
+                    color={separated.length === 0 ? 'primary' : 'default'}
+                    variant={separated.length === 0 ? 'filled' : 'outlined'}
+                    onClick={() => setSeparate([])}
+                    data-testid="sex-all-together"
+                  />
+                  <Chip
+                    label="All separately"
+                    size="small"
+                    color={separated.length === bases.length ? 'primary' : 'default'}
+                    variant={separated.length === bases.length ? 'filled' : 'outlined'}
+                    onClick={() => setSeparate(bases.map((b) => b.name))}
+                    data-testid="sex-all-separate"
+                  />
+                </Stack>
+                <Stack spacing={1.25}>
+                  {bases.map((b) => (
+                    <Stack key={b.name} direction="row" spacing={1} alignItems="center" data-testid="sex-row">
+                      <Box sx={{ flex: 1, minWidth: 0 }}>
+                        <Typography variant="body2" fontWeight={600} noWrap>{b.name}</Typography>
+                        <Typography variant="caption" color="text.secondary">{sexCount(b)}</Typography>
+                      </Box>
+                      <ToggleButtonGroup
+                        exclusive
+                        size="small"
+                        color="primary"
+                        value={isSeparate(b.name) ? 'separate' : 'together'}
+                        onChange={(_, v) => {
+                          if (!v) return;
+                          setSeparate((list) => (v === 'separate' ? Array.from(new Set([...list, b.name])) : list.filter((n) => n !== b.name)));
+                        }}
+                        aria-label={`Boys and girls in ${b.name}`}
+                        sx={{ flexShrink: 0 }}
+                      >
+                        <ToggleButton value="together" sx={{ px: 1.25, py: 0.5, textTransform: 'none' }}>Together</ToggleButton>
+                        <ToggleButton value="separate" sx={{ px: 1.25, py: 0.5, textTransform: 'none' }}>Separately</ToggleButton>
+                      </ToggleButtonGroup>
+                    </Stack>
+                  ))}
+                </Stack>
+                {unstated > 0 && (
+                  <Alert severity="warning" sx={{ mt: 1.25 }} data-testid="sex-unstated">
+                    {plural(unstated, 'entry has', 'entries have')} neither boy nor girl recorded and would play as &quot;Others&quot;. Set it under Registrations → edit → Sex, then come back.
+                  </Alert>
+                )}
+              </>
+            )}
+
             <Box sx={{ mt: 1.5, p: 1.25, bgcolor: 'action.hover', borderRadius: 1 }} data-testid="fixtures-preview">
               <Typography variant="caption" fontWeight={700} component="div" sx={{ mb: 0.5 }}>
                 {plural(drawable.length, 'set')} of fixtures will be drawn
@@ -244,13 +334,13 @@ export default function GenerateFixturesDialog({ tournament, existing, onClose, 
               {fixtures.map((f) => (
                 <Typography key={f.name} variant="caption" component="div" color={f.count >= 2 ? 'text.primary' : 'warning.dark'} data-testid="fixtures-preview-row">
                   <strong>{f.name}</strong> — {entries(f.count)}
-                  {(f.parts.length > 1 || f.parts[0].name !== f.name) && ` (${f.parts.map((p) => `${p.name}: ${p.count}`).join(' + ')})`}
+                  {(f.parts.length > 1 || f.parts[0]?.name !== f.base) && ` (${f.parts.map((p) => `${p.name}: ${p.count}`).join(' + ')})`}
                   {f.count < 2 && ` · needs at least 2 — no matches`}
                 </Typography>
               ))}
             </Box>
 
-            <Typography variant="subtitle2" sx={{ mt: 2.5 }}>2. Players of the same club</Typography>
+            <Typography variant="subtitle2" sx={{ mt: 2.5 }}>{canSeparate ? 3 : 2}. Players of the same club</Typography>
             <Typography variant="caption" color="text.secondary" component="div" sx={{ mb: 0.5 }}>
               {league
                 ? 'In a league everyone meets everyone; this decides who meets on the first matchdays.'

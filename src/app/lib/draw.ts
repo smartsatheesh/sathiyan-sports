@@ -68,8 +68,55 @@ export function pairAges(categories: string[]): FixtureGroup[] {
 
 /** What each fixture group holds, for a heading: "Under 10 + Under 11". Empty when it is one category under its own name. */
 export function groupContents(name: string, groups: FixtureGroup[]): string {
-  const g = groups.find((x) => x.name === name);
+  // "Under 11 · Boys" holds what "Under 11" holds
+  const g = groups.find((x) => x.name === name) || groups.find((x) => x.name === fixtureBase(name));
   return g ? g.categories.join(' + ') : '';
+}
+
+// ---------------- boys and girls ----------------
+
+// A set of fixtures is drawn for boys and girls together (as fixtures always were) unless the
+// owner asks for them separately: then "Under 11" becomes "Under 11 · Boys" and "Under 11 ·
+// Girls", from the Sex given at registration. Chosen per set of fixtures, so the small age groups
+// can stay mixed while the big ones are split.
+
+export type SexKey = 'boys' | 'girls' | 'others';
+export const SEX_KEYS: SexKey[] = ['boys', 'girls', 'others'];
+
+/** Male → boys, Female → girls; "Other" or nothing recorded → others (they get fixtures of their own when split). */
+export function sexKeyOf(sex?: string | null): SexKey {
+  const s = String(sex || '').trim().toLowerCase();
+  if (s === 'male' || s === 'm' || s === 'boy' || s === 'boys') return 'boys';
+  if (s === 'female' || s === 'f' || s === 'girl' || s === 'girls') return 'girls';
+  return 'others';
+}
+
+// Open, adult and veteran fixtures are for men and women; every other name is read as an age group
+const GROWN_UP = /adult|veteran|open|senior/i;
+/** "Boys" / "Girls" ("Men" / "Women" for the open, adult and veteran fixtures), "Others". */
+export function sexWord(key: SexKey, fixture: string): string {
+  if (key === 'others') return 'Others';
+  if (GROWN_UP.test(fixture)) return key === 'boys' ? 'Men' : 'Women';
+  return key === 'boys' ? 'Boys' : 'Girls';
+}
+
+const SEX_SUFFIX = / · (Boys|Girls|Men|Women|Others)$/;
+/** "Under 11 · Boys" → "Under 11": the set of fixtures before boys and girls were separated. */
+export const fixtureBase = (name: string) => String(name || '').replace(SEX_SUFFIX, '');
+
+/** Names of the fixtures to draw for boys and girls separately, tidied (from a request or the database). */
+export function normalizeSeparate(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  return Array.from(new Set(input.slice(0, 200).map(cleanName).filter(Boolean)));
+}
+
+/**
+ * The fixtures a registration plays in: its category (or the group its category was put in),
+ * and — where those fixtures are drawn separately — boys or girls.
+ */
+export function fixtureNameFor(entry: { category?: string | null; sex?: string | null }, groups: FixtureGroup[], separate: string[]): string {
+  const base = groupNameFor(entry.category, groups);
+  return separate.includes(base) ? `${base} · ${sexWord(sexKeyOf(entry.sex), base)}` : base;
 }
 
 // ---------------- clubs ----------------

@@ -9,7 +9,7 @@ import { buildKnockoutBracket, BracketTeam } from '../../../../lib/bracket';
 import { buildKnockoutAfterLeague, buildRoundRobin, qualifierCount } from '../../../../lib/league';
 import Tournament from '../../../../models/Tournament';
 import { defaultClubRounds, sportRules } from '../../../../lib/tournamentSports';
-import { categoryOf, clubRoundsOf, drawTeams, groupContents, groupNameFor, normalizeGroups, readClubs } from '../../../../lib/draw';
+import { clubRoundsOf, drawTeams, fixtureNameFor, groupContents, groupNameFor, normalizeGroups, normalizeSeparate, readClubs } from '../../../../lib/draw';
 import { sessionUser } from '@/app/lib/roles.server';
 
 export async function POST(
@@ -64,7 +64,15 @@ export async function POST(
     const league = format === 'league' || format === 'league_knockout';
     // Spelling variants of one club are read as one club, across the whole tournament
     const clubIds: string[] = readClubs(players.map((p: any) => p.clubName)).ids;
-    const groupOf = (p: any) => groupNameFor(categoryOf(p.category), groups);
+    // Which of those fixtures are drawn for boys and girls separately ("Under 11 · Boys" and
+    // "Under 11 · Girls", from the Sex given at registration); the others stay mixed, as fixtures
+    // always were. Teams have no boys/girls recorded, so a team sport is never split.
+    const rules = sportRules(tournament.sport);
+    const fixtureNames = new Set<string>(players.map((p: any) => groupNameFor(p.category, groups)));
+    const separate = rules.team
+      ? []
+      : normalizeSeparate('separate' in (body as any) ? (body as any).separate : tournament.fixtureSeparate).filter((name) => fixtureNames.has(name));
+    const groupOf = (p: any) => fixtureNameFor(p, groups, separate);
 
     // Each fixture group — one registered category, or the categories put together — becomes its
     // own independently-sized bracket or league (Group A, Group B, ...), dynamic to however many
@@ -171,7 +179,11 @@ export async function POST(
     await (Match.insertMany as any)(allDocs);
     // Remember the grouping for the next draw and for the group headings (a targeted update:
     // nothing else on the tournament is touched)
-    await (Tournament.updateOne as any)({ _id: tournament._id }, groups.length ? { $set: { fixtureGroups: groups } } : { $unset: { fixtureGroups: 1 } });
+    const keep: Record<string, any> = { $set: {}, $unset: {} };
+    if (groups.length) keep.$set.fixtureGroups = groups; else keep.$unset.fixtureGroups = 1;
+    if (separate.length) keep.$set.fixtureSeparate = separate; else keep.$unset.fixtureSeparate = 1;
+    for (const op of ['$set', '$unset']) if (!Object.keys(keep[op]).length) delete keep[op];
+    await (Tournament.updateOne as any)({ _id: tournament._id }, keep);
 
     const drawnGroups = summary.filter((s) => s.matches > 0);
     const round1 = drawnGroups.reduce((n, s) => n + s.sameClub.round1, 0);
@@ -195,6 +207,7 @@ export async function POST(
       matchesCreated: allDocs.length,
       groups: summary,
       fixtureGroups: groups,
+      fixtureSeparate: separate,
       clubRounds,
       sameClub: { round1, round2 },
     });

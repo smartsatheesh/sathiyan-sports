@@ -24,6 +24,8 @@ export interface ITournament extends Document {
   // Registered categories that play one set of fixtures ("Under 11" = Under 10 + Under 11), as
   // chosen the last time fixtures were generated; empty = each category by itself
   fixtureGroups?: { name: string; categories: string[] }[];
+  // Of those fixtures (by name), the ones drawn for boys and girls separately; empty = all mixed
+  fixtureSeparate?: string[];
   createdBy: mongoose.Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
@@ -140,6 +142,10 @@ const TournamentSchema = new Schema<ITournament>({
       name: { type: String, trim: true },
       categories: [{ type: String, trim: true }]
     }],
+    default: undefined
+  },
+  fixtureSeparate: {
+    type: [{ type: String, trim: true }],
     default: undefined
   },
   createdBy: {

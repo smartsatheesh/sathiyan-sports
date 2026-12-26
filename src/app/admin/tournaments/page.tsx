@@ -88,6 +88,8 @@ interface Tournament {
   competition?: Competition;
   /** Registered categories that play one set of fixtures, as chosen at the last draw */
   fixtureGroups?: FixtureGroup[];
+  /** Of those fixtures, the ones drawn for boys and girls separately */
+  fixtureSeparate?: string[];
   createdBy: {
     name: string;
     email: string;
