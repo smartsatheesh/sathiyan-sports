@@ -6,6 +6,8 @@ import Tournament from '../../../../models/Tournament';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../lib/authConfig';
 import { sessionUser } from '@/app/lib/roles.server';
+import { categoryOf, categoryQuery } from '@/app/lib/draw';
+import { forgetLiveMatches } from '@/app/lib/tournamentPublic.server';
 
 export async function GET(
   request: NextRequest,
@@ -190,7 +192,16 @@ export async function DELETE(
     const user = await sessionUser(session);
     if (!user || !canEditTournaments(user.role)) return NextResponse.json({ success: false, error: 'Admin access required' }, { status: 403 });
 
-    const result = await (Match.deleteMany as any)({ tournamentId: params.id });
+    // ?category=<name of a set of fixtures> deletes that group's matches only ("Delete one
+    // group"); without it every match of the tournament goes ("Clear All Matches")
+    const category = new URL(request.url).searchParams.get('category');
+    const filter: Record<string, any> = { tournamentId: params.id };
+    if (category !== null) filter.category = categoryQuery([categoryOf(category)]);
+    const result = await (Match.deleteMany as any)(filter);
+    forgetLiveMatches(params.id);
+    if (category !== null && !result.deletedCount) {
+      return NextResponse.json({ success: false, error: `No matches found for "${categoryOf(category)}"` }, { status: 404 });
+    }
     return NextResponse.json({ success: true, deleted: result.deletedCount });
   } catch (error) {
     console.error('Delete all matches error:', error);

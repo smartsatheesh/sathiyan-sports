@@ -15,6 +15,9 @@ import {
   Button,
   Dialog,
   DialogTitle,
+  Radio,
+  RadioGroup,
+  FormControlLabel,
   DialogContent,
   DialogActions,
   TextField,
@@ -212,6 +215,8 @@ export default function AdminTournamentDashboard() {
   const [tournamentDialog, setTournamentDialog] = useState(false);
   const [matchDialog, setMatchDialog] = useState(false);
   const [scoreDialog, setScoreDialog] = useState(false);
+  // "Delete one group": the matches of one set of fixtures only (the owner)
+  const [groupDelete, setGroupDelete] = useState({ open: false, category: '', busy: false, error: '' });
   const [editingTournament, setEditingTournament] = useState<Tournament | null>(null);
   const [editingMatch, setEditingMatch] = useState<Match | null>(null);
 
@@ -1225,6 +1230,11 @@ export default function AdminTournamentDashboard() {
                 fetchMatches(selectedTournament);
               }}>Clear All Matches</Button>
             )}
+            {owner && matchesByGroup.length > 1 && (
+              <Button size="small" color="error" variant="outlined" onClick={() => setGroupDelete({ open: true, category: '', busy: false, error: '' })} data-testid="delete-group">
+                Delete one group…
+              </Button>
+            )}
             <ToggleButtonGroup
               size="small"
               value={fixturesView}
@@ -1262,9 +1272,16 @@ export default function AdminTournamentDashboard() {
           {matchesByGroup.length > 0 && fixturesView === 'bracket' && matchesByGroup.map(({ letter, category, matches: groupMatches }) => (
             <Box key={category} sx={{ mb: 4 }}>
               {(matchesByGroup.length > 1 || Boolean(groupContents(category, fixtureGroups))) && (
-                <Typography variant="subtitle1" fontWeight={800} sx={{ mb: 1.5 }} data-testid="group-heading">
-                  Group {letter} <Typography component="span" variant="body2" color="text.secondary">— {category}{groupContents(category, fixtureGroups) ? ` (${groupContents(category, fixtureGroups)})` : ''} ({groupMatches.length} match{groupMatches.length !== 1 ? 'es' : ''})</Typography>
-                </Typography>
+                <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1.5 }}>
+                  <Typography variant="subtitle1" fontWeight={800} data-testid="group-heading">
+                    Group {letter} <Typography component="span" variant="body2" color="text.secondary">— {category}{groupContents(category, fixtureGroups) ? ` (${groupContents(category, fixtureGroups)})` : ''} ({groupMatches.length} match{groupMatches.length !== 1 ? 'es' : ''})</Typography>
+                  </Typography>
+                  {owner && matchesByGroup.length > 1 && (
+                    <Button size="small" color="error" onClick={() => setGroupDelete({ open: true, category, busy: false, error: '' })} sx={{ ml: 'auto', flexShrink: 0 }} aria-label={`Delete the fixtures of ${category}`}>
+                      Delete group
+                    </Button>
+                  )}
+                </Stack>
               )}
               {groupMatches.some((m) => m.stage === 'league') && (
                 <LeagueTable
@@ -1741,7 +1758,11 @@ export default function AdminTournamentDashboard() {
       {generateDialog && currentTournament && (
         <GenerateFixturesDialog
           tournament={currentTournament}
-          existing={{ total: matches.length, started: matches.filter((m) => m.status === 'live' || m.status === 'completed').length }}
+          existing={{
+            total: matches.length,
+            started: matches.filter((m) => m.status === 'live' || m.status === 'completed').length,
+            sets: matchesByGroup.map((g) => ({ name: g.category, total: g.matches.length, started: g.matches.filter((m) => m.status === 'live' || m.status === 'completed').length })),
+          }}
           onClose={() => setGenerateDialog(false)}
           onDone={() => {
             fetchMatches(selectedTournament);
@@ -2113,7 +2134,76 @@ export default function AdminTournamentDashboard() {
         </DialogActions>
       </Dialog>
 
-      {/* Score Dialog */}
+      {/* Delete one group's fixtures */}
+      <Dialog open={groupDelete.open} onClose={() => !groupDelete.busy && setGroupDelete((d) => ({ ...d, open: false }))} maxWidth="xs" fullWidth data-testid="delete-group-dialog">
+        <DialogTitle>Delete one group&apos;s fixtures</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+            Choose the group. Only its matches are deleted — the other groups and all registrations stay as they are.
+          </Typography>
+          <RadioGroup value={groupDelete.category} onChange={(e) => setGroupDelete((d) => ({ ...d, category: e.target.value, error: '' }))}>
+            {matchesByGroup.map((g) => {
+              const played = g.matches.filter((m) => m.status === 'live' || m.status === 'completed').length;
+              return (
+                <FormControlLabel
+                  key={g.category}
+                  value={g.category}
+                  control={<Radio size="small" />}
+                  data-testid="delete-group-row"
+                  label={
+                    <Typography variant="body2">
+                      <strong>Group {g.letter} — {g.category}</strong>
+                      <Typography component="span" variant="caption" color="text.secondary"> · {g.matches.length} match{g.matches.length === 1 ? '' : 'es'}{played ? `, ${played} live or finished` : ''}</Typography>
+                    </Typography>
+                  }
+                />
+              );
+            })}
+          </RadioGroup>
+          {(() => {
+            const g = matchesByGroup.find((x) => x.category === groupDelete.category);
+            if (!g) return null;
+            const played = g.matches.filter((m) => m.status === 'live' || m.status === 'completed').length;
+            return (
+              <Alert severity={played ? 'error' : 'warning'} sx={{ mt: 1.5 }} data-testid="delete-group-warning">
+                All {g.matches.length} match{g.matches.length === 1 ? '' : 'es'} of <strong>{g.category}</strong> will be deleted.
+                {played > 0 && ` ${played} of them ${played === 1 ? 'is' : 'are'} live or finished — the scores and results will be lost.`}
+                {' '}Its registrations stay in this tournament. This cannot be undone.
+              </Alert>
+            );
+          })()}
+          {groupDelete.error && <Alert severity="error" sx={{ mt: 1.5 }}>{groupDelete.error}</Alert>}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setGroupDelete((d) => ({ ...d, open: false }))} disabled={groupDelete.busy}>Cancel</Button>
+          <Button
+            variant="contained"
+            color="error"
+            disabled={groupDelete.busy || !matchesByGroup.some((g) => g.category === groupDelete.category)}
+            data-testid="delete-group-go"
+            onClick={async () => {
+              const g = matchesByGroup.find((x) => x.category === groupDelete.category);
+              if (!g) return;
+              setGroupDelete((d) => ({ ...d, busy: true, error: '' }));
+              try {
+                const res = await fetch(`/api/tournaments/${selectedTournament}/matches?category=${encodeURIComponent(g.category)}`, { method: 'DELETE' });
+                const result = await readJson(res);
+                if (!res.ok || !result.success) throw new Error(result.error || 'Could not delete the group');
+                setGroupDelete({ open: false, category: '', busy: false, error: '' });
+                fetchMatches(selectedTournament);
+              } catch (e: any) {
+                setGroupDelete((d) => ({ ...d, busy: false, error: e.message || 'Could not delete the group' }));
+              }
+            }}
+          >
+            {(() => {
+              const g = matchesByGroup.find((x) => x.category === groupDelete.category);
+              return g ? `Delete ${g.matches.length} match${g.matches.length === 1 ? '' : 'es'}` : 'Delete';
+            })()}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
       {/* Score Dialog */}
 <Dialog
   open={scoreDialog}

@@ -15,6 +15,9 @@ export interface FixtureGroup {
 export const NO_CATEGORY = 'Open';
 /** The category a registration is filed under (an empty one counts as "Open", as it always has). */
 export const categoryOf = (category?: string | null) => String(category || '').trim() || NO_CATEGORY;
+/** A database condition for "the matches of these sets of fixtures": a match saved without a
+ *  category belongs to the set called Open */
+export const categoryQuery = (names: string[]) => ({ $in: names.includes(NO_CATEGORY) ? [...names, '', null] : [...names] });
 
 const cleanName = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
 
@@ -122,6 +125,103 @@ export function fixtureNameFor(entry: { category?: string | null; sex?: string |
 // ---------------- clubs ----------------
 
 /** How far a draw keeps entries of one club apart: 0 = clubs are not looked at (order of registration), 1 = first round, 2 = first and second round. */
+// ---------------------------------------------------------------- drawing only some sets
+//
+// Once a tournament is under way the owner may want new fixtures for one set only — a group put
+// together late, a set to draw again — while every other set keeps its matches and scores.
+// "Draw only the sets I tick" works on names: each set of fixtures holds some registered
+// categories (for boys, for girls, or for everyone), under the choices it was drawn with.
+
+export interface FixturePlan {
+  groups: FixtureGroup[];
+  separate: string[];
+}
+
+const SUFFIX_SEX: Record<string, SexKey> = { Boys: 'boys', Men: 'boys', Girls: 'girls', Women: 'girls', Others: 'others' };
+
+/** The registered categories a set of fixtures holds under a plan, and for whom (null = everyone) */
+function coverOf(name: string, plan: FixturePlan, categories: string[]): { cats: string[]; sex: SexKey | null } {
+  const groupNames = new Set(categories.map((c) => groupNameFor(c, plan.groups)));
+  let base = name;
+  let sex: SexKey | null = null;
+  const stripped = fixtureBase(name);
+  if (!groupNames.has(name) && stripped !== name && groupNames.has(stripped)) {
+    base = stripped;
+    sex = SUFFIX_SEX[name.slice(stripped.length + 3)] || null;
+  }
+  // a name the plan does not explain (matches added by hand) holds no registered category
+  return { cats: categories.filter((c) => groupNameFor(c, plan.groups) === base), sex };
+}
+
+export interface PartialDraw {
+  /** the sets that get new fixtures: the ones ticked, and any that cannot be left as they are */
+  draw: string[];
+  /** existing sets whose matches are deleted (they hold entries that are drawn again) */
+  remove: string[];
+  /** the choices to remember: the new ones for what was drawn, the old ones for what stayed */
+  plan: FixturePlan;
+}
+
+/**
+ * What a draw of only some sets does. An existing set that shares entries (or its name) with a
+ * set being drawn has to go — nobody may be in two sets of fixtures — and then every entry of
+ * that deleted set needs new fixtures, so the sets they now belong to are drawn as well. This is
+ * repeated until nothing more is pulled in; everything else is left exactly as it is.
+ */
+export function partialDraw(input: {
+  /** every registered category */
+  categories: string[];
+  /** the sets that have matches now */
+  existing: string[];
+  /** the sets the new choices give */
+  planned: string[];
+  oldPlan: FixturePlan;
+  newPlan: FixturePlan;
+  /** the sets the owner ticked */
+  only: string[];
+}): PartialDraw {
+  const categories = Array.from(new Set(input.categories.map((c) => categoryOf(c))));
+  const before = new Map(input.existing.map((e) => [e, coverOf(e, input.oldPlan, categories)] as const));
+  const after = new Map(input.planned.map((n) => [n, coverOf(n, input.newPlan, categories)] as const));
+  const overlap = (e: string, n: string) => {
+    if (e === n) return true;
+    const a = before.get(e)!;
+    const b = after.get(n)!;
+    return a.cats.some((c) => b.cats.includes(c)) && (a.sex === null || b.sex === null || a.sex === b.sex);
+  };
+  const draw = new Set(input.only.filter((n) => after.has(n)));
+  const remove = new Set<string>();
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const e of input.existing) {
+      if (!remove.has(e) && [...draw].some((n) => overlap(e, n))) {
+        remove.add(e);
+        changed = true;
+      }
+    }
+    for (const n of input.planned) {
+      if (!draw.has(n) && [...remove].some((e) => overlap(e, n))) {
+        draw.add(n);
+        changed = true;
+      }
+    }
+  }
+  // Categories that were drawn follow the new choices; the others keep the ones they were drawn with
+  const redrawn = new Set([...draw].flatMap((n) => after.get(n)!.cats));
+  const nameOf = (c: string) => groupNameFor(c, redrawn.has(c) ? input.newPlan.groups : input.oldPlan.groups);
+  const byName = new Map<string, string[]>();
+  categories.forEach((c) => byName.set(nameOf(c), [...(byName.get(nameOf(c)) || []), c]));
+  const groups = normalizeGroups([...byName.entries()].filter(([name, cats]) => cats.length > 1 || cats[0] !== name).map(([name, cats]) => ({ name, categories: cats })));
+  const separate = [...byName.entries()]
+    .filter(([name, cats]) => (redrawn.has(cats[0]) ? input.newPlan.separate : input.oldPlan.separate).includes(name))
+    .map(([name]) => name);
+  return {
+    draw: input.planned.filter((n) => draw.has(n)),
+    remove: input.existing.filter((e) => remove.has(e)),
+    plan: { groups, separate },
+  };
+}
+
 export type ClubRounds = 0 | 1 | 2;
 export const clubRoundsOf = (v: unknown, fallback: ClubRounds): ClubRounds => (v === 0 || v === 1 || v === 2 ? v : fallback);
 

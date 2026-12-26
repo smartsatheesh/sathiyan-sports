@@ -9,7 +9,8 @@ import { buildKnockoutBracket, BracketTeam } from '../../../../lib/bracket';
 import { buildKnockoutAfterLeague, buildRoundRobin, qualifierCount } from '../../../../lib/league';
 import Tournament from '../../../../models/Tournament';
 import { defaultClubRounds, sportRules } from '../../../../lib/tournamentSports';
-import { clubRoundsOf, drawTeams, fixtureNameFor, groupContents, groupNameFor, normalizeGroups, normalizeSeparate, readClubs } from '../../../../lib/draw';
+import { PartialDraw, categoryOf, categoryQuery, clubRoundsOf, drawTeams, fixtureNameFor, groupContents, groupNameFor, normalizeGroups, normalizeSeparate, partialDraw, readClubs } from '../../../../lib/draw';
+import { forgetLiveMatches } from '@/app/lib/tournamentPublic.server';
 import { sessionUser } from '@/app/lib/roles.server';
 
 export async function POST(
@@ -80,15 +81,43 @@ export async function POST(
     const groupNames: string[] = Array.from(new Set(players.map(groupOf))) as string[];
     groupNames.sort((a, b) => a.localeCompare(b));
 
+    // "Only the sets I tick" (`only`: names of sets of fixtures): those sets are drawn and every
+    // other set keeps its matches and scores. `partialDraw` adds what cannot be left alone — an
+    // existing set that shares entries with a set being drawn is deleted, and its other entries'
+    // sets are drawn too. Without `only` everything is replaced, as it always was.
+    const only = normalizeSeparate((body as any).only);
+    let partial: PartialDraw | null = null;
+    let existingSets: string[] = [];
+    let firstMatchNumber = 1;
+    if (only.length) {
+      const existingMatches: any[] = await (Match.find as any)({ tournamentId }).select('category matchNumber').lean();
+      existingSets = Array.from(new Set(existingMatches.map((m) => categoryOf(m.category))));
+      partial = partialDraw({
+        categories: players.map((p: any) => categoryOf(p.category)),
+        existing: existingSets,
+        planned: groupNames,
+        oldPlan: { groups: normalizeGroups(tournament.fixtureGroups), separate: normalizeSeparate(tournament.fixtureSeparate) },
+        newPlan: { groups, separate },
+        only,
+      });
+      if (!partial.draw.length) {
+        return NextResponse.json({ success: false, error: 'None of the chosen sets of fixtures has registrations to draw' }, { status: 400 });
+      }
+      // new matches are numbered after the ones that stay (a match finds its next match by number)
+      const removed = new Set(partial.remove);
+      firstMatchNumber = existingMatches.filter((m) => !removed.has(categoryOf(m.category))).reduce((n, m) => Math.max(n, Number(m.matchNumber) || 0), 0) + 1;
+    }
+
     const allDocs: any[] = [];
     const summary: Array<{
       group: string; category: string; contents: string; teams: number; matches: number; rounds: string[];
       clubs: number; sameClub: { round1: number; round2: number };
     }> = [];
-    let matchCursor = 1;
+    let matchCursor = firstMatchNumber;
 
     for (let g = 0; g < groupNames.length; g++) {
       const category = groupNames[g];
+      if (partial && !partial.draw.includes(category)) continue;
       const groupLetter = String.fromCharCode(65 + g); // A, B, C, D...
       const contents = groupContents(category, groups);
       const members = players
@@ -173,19 +202,25 @@ export async function POST(
 
     // The old fixtures go only now, when the new ones are ready: a draw that cannot be made
     // (no group with two entries) leaves them as they were
-    if (existingCount > 0) {
+    if (partial) {
+      if (partial.remove.length) await (Match.deleteMany as any)({ tournamentId, category: categoryQuery(partial.remove) });
+    } else if (existingCount > 0) {
       await (Match.deleteMany as any)({ tournamentId });
     }
     await (Match.insertMany as any)(allDocs);
+    forgetLiveMatches(String(tournamentId));
     // Remember the grouping for the next draw and for the group headings (a targeted update:
     // nothing else on the tournament is touched)
+    // After a draw of some sets only, the sets that stayed keep the choices they were drawn with.
+    const kept = partial ? partial.plan : { groups, separate };
     const keep: Record<string, any> = { $set: {}, $unset: {} };
-    if (groups.length) keep.$set.fixtureGroups = groups; else keep.$unset.fixtureGroups = 1;
-    if (separate.length) keep.$set.fixtureSeparate = separate; else keep.$unset.fixtureSeparate = 1;
+    if (kept.groups.length) keep.$set.fixtureGroups = kept.groups; else keep.$unset.fixtureGroups = 1;
+    if (kept.separate.length) keep.$set.fixtureSeparate = kept.separate; else keep.$unset.fixtureSeparate = 1;
     for (const op of ['$set', '$unset']) if (!Object.keys(keep[op]).length) delete keep[op];
     await (Tournament.updateOne as any)({ _id: tournament._id }, keep);
 
     const drawnGroups = summary.filter((s) => s.matches > 0);
+    const stayed = partial ? existingSets.filter((e) => !partial!.remove.includes(e)) : [];
     const round1 = drawnGroups.reduce((n, s) => n + s.sameClub.round1, 0);
     const round2 = drawnGroups.reduce((n, s) => n + s.sameClub.round2, 0);
     const firstRound = league ? 'matchday 1' : 'the first round';
@@ -203,11 +238,13 @@ export async function POST(
 
     return NextResponse.json({
       success: true,
-      message: `Generated ${allDocs.length} matches across ${drawnGroups.length} group(s).${clubNote}`,
+      message: `Generated ${allDocs.length} matches across ${drawnGroups.length} group(s).${stayed.length ? ` The other ${stayed.length} group${stayed.length === 1 ? ' was' : 's were'} left as ${stayed.length === 1 ? 'it is' : 'they are'}.` : ''}${clubNote}`,
       matchesCreated: allDocs.length,
       groups: summary,
-      fixtureGroups: groups,
-      fixtureSeparate: separate,
+      fixtureGroups: kept.groups,
+      fixtureSeparate: kept.separate,
+      // a draw of some sets only: what was drawn, what was deleted for it, what stayed
+      ...(partial && { partial: { drawn: partial.draw, removed: partial.remove, stayed } }),
       clubRounds,
       sameClub: { round1, round2 },
     });

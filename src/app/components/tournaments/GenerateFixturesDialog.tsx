@@ -6,6 +6,7 @@ import {
   Autocomplete,
   Box,
   Button,
+  Checkbox,
   Chip,
   CircularProgress,
   Dialog,
@@ -24,7 +25,7 @@ import {
   useMediaQuery,
   useTheme,
 } from '@mui/material';
-import { ClubRounds, FixtureGroup, SEX_KEYS, SexKey, categoryOf, groupNameFor, normalizeGroups, normalizeSeparate, pairAges, readClubs, sexKeyOf, sexWord } from '../../lib/draw';
+import { ClubRounds, FixtureGroup, SEX_KEYS, SexKey, categoryOf, groupNameFor, normalizeGroups, normalizeSeparate, pairAges, partialDraw, readClubs, sexKeyOf, sexWord } from '../../lib/draw';
 import { FORMAT_LABELS, TournamentFormat } from '../../lib/league';
 import { COMPETITION_LABELS, competitionOf, defaultClubRounds, divisionOptions, sportRules } from '../../lib/tournamentSports';
 
@@ -33,11 +34,17 @@ import { COMPETITION_LABELS, competitionOf, defaultClubRounds, divisionOptions, 
 // Under 11 as "Under 11"), whether a set of fixtures is drawn for boys and girls together or
 // separately, and how the draw treats players of the same club. Untouched, it draws every
 // category by itself with boys and girls together — as fixtures always were.
+//
+// A tournament that already has matches gets one more choice, "Which fixtures to replace": all of
+// them (as it always was) or only the sets the owner ticks, so one group can be put together or
+// drawn again while the others keep their matches and scores (`partialDraw` in lib/draw.ts says
+// what else has to go with the ticked sets; the server works it out again by itself).
 
 interface Props {
   tournament: { _id: string; name: string; sport: string; format?: TournamentFormat; competition?: string; fixtureGroups?: FixtureGroup[]; fixtureSeparate?: string[] };
-  /** Matches this tournament already has, and how many of them are live or finished */
-  existing: { total: number; started: number };
+  /** Matches this tournament already has, and how many of them are live or finished — in all, and
+   *  for each set of fixtures (group) that has matches */
+  existing: { total: number; started: number; sets?: { name: string; total: number; started: number }[] };
   onClose: () => void;
   /** Fixtures were generated: reload the matches and the tournament */
   onDone: () => void;
@@ -78,6 +85,9 @@ export default function GenerateFixturesDialog({ tournament, existing, onClose, 
   // the fixtures (by name) drawn for boys and girls separately; the rest are mixed
   const [separate, setSeparate] = useState<string[]>([]);
   const [clubRounds, setClubRounds] = useState<ClubRounds>(defaultClubRounds(tournament));
+  // which fixtures the draw replaces: all of them, or only the sets ticked
+  const [scope, setScope] = useState<'all' | 'some'>('all');
+  const [ticked, setTicked] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState<{ message: string; groups: ResultGroup[]; clubRounds: ClubRounds } | null>(null);
 
@@ -148,6 +158,28 @@ export default function GenerateFixturesDialog({ tournament, existing, onClose, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bases, separate, rows, categories, canSeparate]);
   const drawable = fixtures.filter((f) => f.count >= 2);
+  // "Only the sets I tick": what is drawn, which existing fixtures go for it and which stay
+  const existingSets = existing.sets || [];
+  const some = scope === 'some' && existing.total > 0;
+  const part = useMemo(
+    () =>
+      partialDraw({
+        categories: categories.map((c) => c.name),
+        existing: existingSets.map((e) => e.name),
+        planned: fixtures.map((f) => f.name),
+        oldPlan: { groups: normalizeGroups(tournament.fixtureGroups), separate: normalizeSeparate(tournament.fixtureSeparate) },
+        newPlan: { groups, separate: separated },
+        only: ticked,
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [categories, fixtures, groups, separate, ticked, existing.sets]
+  );
+  const setInfo = (name: string) => existingSets.find((e) => e.name === name);
+  const removed = existingSets.filter((e) => part.remove.includes(e.name));
+  const stays = existingSets.filter((e) => !part.remove.includes(e.name));
+  const removedTotal = removed.reduce((n, e) => n + e.total, 0);
+  const removedStarted = removed.reduce((n, e) => n + e.started, 0);
+  const willDraw = some ? drawable.filter((f) => part.draw.includes(f.name)) : drawable;
   const sexCount = (b: { name: string; sexes: Record<SexKey, number> }) =>
     SEX_KEYS.filter((k) => b.sexes[k] > 0)
       .map((k) => `${b.sexes[k]} ${k === 'others' ? 'not stated' : sexWord(k, b.name).toLowerCase()}`)
@@ -168,7 +200,7 @@ export default function GenerateFixturesDialog({ tournament, existing, onClose, 
       const res = await fetch(`/api/tournaments/${tournament._id}/generate-fixtures`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ force: true, groups, separate: separated, clubRounds }),
+        body: JSON.stringify({ force: true, groups, separate: separated, clubRounds, ...(some && { only: ticked }) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!data.success) throw new Error(data.error || 'Could not generate the fixtures');
@@ -329,7 +361,7 @@ export default function GenerateFixturesDialog({ tournament, existing, onClose, 
 
             <Box sx={{ mt: 1.5, p: 1.25, bgcolor: 'action.hover', borderRadius: 1 }} data-testid="fixtures-preview">
               <Typography variant="caption" fontWeight={700} component="div" sx={{ mb: 0.5 }}>
-                {plural(drawable.length, 'set')} of fixtures will be drawn
+                {some ? `${plural(drawable.length, 'set')} of fixtures with these choices (tick below which to draw)` : `${plural(drawable.length, 'set')} of fixtures will be drawn`}
               </Typography>
               {fixtures.map((f) => (
                 <Typography key={f.name} variant="caption" component="div" color={f.count >= 2 ? 'text.primary' : 'warning.dark'} data-testid="fixtures-preview-row">
@@ -373,10 +405,79 @@ export default function GenerateFixturesDialog({ tournament, existing, onClose, 
             </Typography>
 
             {existing.total > 0 && (
-              <Alert severity={existing.started ? 'error' : 'warning'} sx={{ mt: 2 }} data-testid="generate-replace">
-                The {plural(existing.total, 'match', 'matches')} this tournament already has will be replaced by the new draw.
-                {existing.started > 0 && ` ${plural(existing.started, 'of them is', 'of them are')} live or finished — their scores will be lost.`}
-              </Alert>
+              <>
+                <Typography variant="subtitle2" sx={{ mt: 2.5 }}>{canSeparate ? 4 : 3}. Which fixtures to replace</Typography>
+                <Typography variant="caption" color="text.secondary" component="div" sx={{ mb: 0.5 }}>
+                  This tournament already has {plural(existing.total, 'match', 'matches')}. Draw everything again, or only the sets you tick — the others then keep their matches and scores.
+                </Typography>
+                <RadioGroup value={scope} onChange={(e) => setScope(e.target.value as 'all' | 'some')}>
+                  <FormControlLabel
+                    value="all"
+                    control={<Radio size="small" inputProps={{ 'aria-label': 'Replace all fixtures' }} />}
+                    label={<Typography variant="body2">All of them — every match is replaced by the new draw</Typography>}
+                    sx={{ mb: 0.25 }}
+                  />
+                  <FormControlLabel
+                    value="some"
+                    control={<Radio size="small" inputProps={{ 'aria-label': 'Only the sets I tick' }} />}
+                    label={<Typography variant="body2">Only the sets I tick — the other sets stay exactly as they are</Typography>}
+                    sx={{ mb: 0.25 }}
+                  />
+                </RadioGroup>
+                {some && (
+                  <Stack sx={{ pl: 1 }} data-testid="scope-sets">
+                    {fixtures.map((f) => {
+                      const has = setInfo(f.name);
+                      const pulled = part.draw.includes(f.name) && !ticked.includes(f.name);
+                      return (
+                        <FormControlLabel
+                          key={f.name}
+                          data-testid="scope-row"
+                          disabled={f.count < 2}
+                          control={
+                            <Checkbox
+                              size="small"
+                              checked={part.draw.includes(f.name)}
+                              indeterminate={pulled}
+                              onChange={(e) => setTicked((list) => (e.target.checked ? Array.from(new Set([...list, f.name])) : list.filter((n) => n !== f.name)))}
+                              inputProps={{ 'aria-label': `Draw ${f.name}` }}
+                            />
+                          }
+                          label={
+                            <Typography variant="body2">
+                              <strong>{f.name}</strong>
+                              <Typography component="span" variant="caption" color="text.secondary">
+                                {' '}— {entries(f.count)} · {has ? `has ${plural(has.total, 'match', 'matches')}${has.started ? `, ${has.started} live or finished` : ''}` : 'no fixtures yet'}
+                                {f.count < 2 && ' · needs at least 2'}
+                                {pulled && ' · drawn too: its players are in fixtures that are replaced'}
+                              </Typography>
+                            </Typography>
+                          }
+                          sx={{ alignItems: 'flex-start', '& .MuiCheckbox-root': { pt: 0.25, pb: 0.25 }, mb: 0.25 }}
+                        />
+                      );
+                    })}
+                  </Stack>
+                )}
+                {!some ? (
+                  <Alert severity={existing.started ? 'error' : 'warning'} sx={{ mt: 1.5 }} data-testid="generate-replace">
+                    The {plural(existing.total, 'match', 'matches')} this tournament already has will be replaced by the new draw.
+                    {existing.started > 0 && ` ${plural(existing.started, 'of them is', 'of them are')} live or finished — their scores will be lost.`}
+                  </Alert>
+                ) : part.draw.length === 0 ? (
+                  <Alert severity="info" sx={{ mt: 1.5 }} data-testid="generate-replace">Tick the sets of fixtures to draw. Nothing else is touched.</Alert>
+                ) : (
+                  <Alert severity={removedStarted ? 'error' : removedTotal ? 'warning' : 'info'} sx={{ mt: 1.5 }} data-testid="generate-replace">
+                    New fixtures for <strong>{part.draw.join(', ')}</strong>.
+                    {removed.length > 0 && (
+                      <> Deleted for it: {removed.map((e) => `${e.name} (${plural(e.total, 'match', 'matches')})`).join(', ')}
+                        {removedStarted > 0 ? ` — ${plural(removedStarted, 'of them is', 'of them are')} live or finished, their scores will be lost.` : '.'}
+                      </>
+                    )}
+                    {stays.length > 0 && <> Staying as they are: {stays.map((e) => e.name).join(', ')}.</>}
+                  </Alert>
+                )}
+              </>
             )}
           </>
         )}
@@ -387,8 +488,8 @@ export default function GenerateFixturesDialog({ tournament, existing, onClose, 
         ) : (
           <>
             <Button onClick={onClose} disabled={saving}>Cancel</Button>
-            <Button variant="contained" color="secondary" onClick={generate} disabled={saving || loading || drawable.length === 0} data-testid="generate-go">
-              {saving ? 'Drawing…' : existing.total > 0 ? 'Replace with a new draw' : 'Generate fixtures'}
+            <Button variant="contained" color="secondary" onClick={generate} disabled={saving || loading || willDraw.length === 0} data-testid="generate-go">
+              {saving ? 'Drawing…' : some ? `Draw ${plural(willDraw.length, 'set')}` : existing.total > 0 ? 'Replace with a new draw' : 'Generate fixtures'}
             </Button>
           </>
         )}
