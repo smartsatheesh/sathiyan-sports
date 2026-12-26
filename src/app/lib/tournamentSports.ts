@@ -166,6 +166,20 @@ export const entryFee = (tournament?: { registrationFee?: number | null } | null
   return Number.isFinite(fee) && fee > 0 ? fee : 0;
 };
 
+/**
+ * Who a tournament is for — the "Tournament type" of the admin form. It decides how the draw
+ * treats clubs unless the owner chooses otherwise when generating fixtures: in an inter-club
+ * tournament players of one club are kept out of each other's first and second round, in an open
+ * one out of each other's first round. A tournament saved before the field existed is open.
+ */
+export type Competition = 'open' | 'interclub';
+export const COMPETITIONS: Competition[] = ['open', 'interclub'];
+export const COMPETITION_LABELS: Record<Competition, string> = { open: 'Open', interclub: 'Inter-club' };
+export const competitionOf = (tournament?: { competition?: string | null } | null): Competition =>
+  tournament?.competition === 'interclub' ? 'interclub' : 'open';
+/** Rounds in which the draw keeps one club's players apart, by tournament type (2 = first and second round). */
+export const defaultClubRounds = (tournament?: { competition?: string | null } | null): 1 | 2 => (competitionOf(tournament) === 'interclub' ? 2 : 1);
+
 export const SCORE_LABEL: Record<SportRules['scoring'], string> = { sets: 'Sets', goals: 'Goals', runs: 'Runs', points: 'Points' };
 
 /** Every group a registration can be placed in for this sport (admin edit dropdowns). */

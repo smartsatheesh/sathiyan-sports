@@ -1,0 +1,308 @@
+'use client';
+
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Alert,
+  Autocomplete,
+  Box,
+  Button,
+  Chip,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Divider,
+  FormControlLabel,
+  Radio,
+  RadioGroup,
+  Stack,
+  TextField,
+  Typography,
+  useMediaQuery,
+  useTheme,
+} from '@mui/material';
+import { ClubRounds, FixtureGroup, categoryOf, groupNameFor, normalizeGroups, pairAges, readClubs } from '../../lib/draw';
+import { FORMAT_LABELS, TournamentFormat } from '../../lib/league';
+import { COMPETITION_LABELS, competitionOf, defaultClubRounds, divisionOptions, sportRules } from '../../lib/tournamentSports';
+
+// The owner's "Generate Fixtures" step (/admin/tournaments → Matches). Two choices are made here
+// and nowhere else: which registered categories play one set of fixtures together (Under 10 and
+// Under 11 as "Under 11"), and how the draw treats players of the same club. Untouched, it draws
+// every category by itself — as fixtures always were.
+
+interface Props {
+  tournament: { _id: string; name: string; sport: string; format?: TournamentFormat; competition?: string; fixtureGroups?: FixtureGroup[] };
+  /** Matches this tournament already has, and how many of them are live or finished */
+  existing: { total: number; started: number };
+  onClose: () => void;
+  /** Fixtures were generated: reload the matches and the tournament */
+  onDone: () => void;
+}
+
+interface Entry {
+  category: string;
+  clubName: string;
+}
+
+interface ResultGroup {
+  group: string;
+  category: string;
+  contents: string;
+  teams: number;
+  matches: number;
+  clubs: number;
+  sameClub: { round1: number; round2: number };
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+export default function GenerateFixturesDialog({ tournament, existing, onClose, onDone }: Props) {
+  const theme = useTheme();
+  const fullScreen = useMediaQuery(theme.breakpoints.down('sm'));
+  const rules = sportRules(tournament.sport);
+  const format: TournamentFormat = rules.formats.includes(tournament.format || 'knockout') ? tournament.format || 'knockout' : 'knockout';
+  const league = format !== 'knockout';
+  const entryWord = rules.team ? 'team' : 'entry';
+  const entries = (n: number) => plural(n, entryWord, rules.team ? 'teams' : 'entries');
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [rows, setRows] = useState<Entry[]>([]);
+  // registered category → the fixtures it plays in (its own name = by itself)
+  const [plays, setPlays] = useState<Record<string, string>>({});
+  const [clubRounds, setClubRounds] = useState<ClubRounds>(defaultClubRounds(tournament));
+  const [saving, setSaving] = useState(false);
+  const [result, setResult] = useState<{ message: string; groups: ResultGroup[]; clubRounds: ClubRounds } | null>(null);
+
+  useEffect(() => {
+    let gone = false;
+    (async () => {
+      try {
+        const res = await fetch(`/api/admin/tournament-registrations?tournamentId=${tournament._id}&source=all&paymentChoice=all&paymentStatus=all`);
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || 'Could not load the registrations');
+        if (gone) return;
+        const list: Entry[] = (data.registrations || []).map((r: any) => ({ category: categoryOf(r.category === '-' ? '' : r.category), clubName: r.clubName || '' }));
+        setRows(list);
+        // start from what this tournament used last time; a category registered since then plays by itself
+        const saved = normalizeGroups(tournament.fixtureGroups);
+        setPlays(Object.fromEntries(Array.from(new Set(list.map((r) => r.category))).map((c) => [c, groupNameFor(c, saved)])));
+      } catch (e: any) {
+        if (!gone) setError(e.message || 'Could not load the registrations');
+      } finally {
+        if (!gone) setLoading(false);
+      }
+    })();
+    return () => {
+      gone = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tournament._id]);
+
+  const categories = useMemo(() => {
+    const count = new Map<string, number>();
+    rows.forEach((r) => count.set(r.category, (count.get(r.category) || 0) + 1));
+    // "Under 6" before "Under 10": by the number in the name, then by name
+    const age = (c: string) => Number(/(\d+)\s*\+?\)?$/.exec(c)?.[1] ?? 999);
+    return [...count.entries()].map(([name, n]) => ({ name, count: n })).sort((a, b) => a.name.replace(/\d+.*$/, '').localeCompare(b.name.replace(/\d+.*$/, '')) || age(a.name) - age(b.name) || a.name.localeCompare(b.name));
+  }, [rows]);
+  const target = (c: string) => (plays[c] || '').replace(/\s+/g, ' ').trim() || c;
+
+  // The fixtures that will be drawn: each name with the categories and entries in it
+  const fixtures = useMemo(() => {
+    const names = Array.from(new Set(categories.map((c) => target(c.name))));
+    return names.map((name) => {
+      const parts = categories.filter((c) => target(c.name) === name);
+      return { name, parts, count: parts.reduce((s, c) => s + c.count, 0) };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [categories, plays]);
+  const groups: FixtureGroup[] = useMemo(() => normalizeGroups(fixtures.map((f) => ({ name: f.name, categories: f.parts.map((p) => p.name) }))), [fixtures]);
+  const drawable = fixtures.filter((f) => f.count >= 2);
+  const paired = useMemo(() => pairAges(categories.map((c) => c.name)), [categories]);
+  const options = useMemo(() => Array.from(new Set([...categories.map((c) => c.name), ...divisionOptions(tournament.sport)])), [categories, tournament.sport]);
+
+  const clubs = useMemo(() => readClubs(rows.map((r) => r.clubName)), [rows]);
+  const first = league ? 'matchday 1' : 'the first round';
+  const second = league ? 'matchday 2' : 'the second round';
+  const usual = defaultClubRounds(tournament);
+
+  const generate = async () => {
+    setSaving(true);
+    setError('');
+    try {
+      const res = await fetch(`/api/tournaments/${tournament._id}/generate-fixtures`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: true, groups, clubRounds }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!data.success) throw new Error(data.error || 'Could not generate the fixtures');
+      setResult({ message: data.message, groups: data.groups || [], clubRounds: data.clubRounds });
+      onDone();
+    } catch (e: any) {
+      setError(e.message || 'Could not generate the fixtures');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const clubLine = (g: ResultGroup, rounds: ClubRounds) => {
+    if (!g.matches) return `needs at least 2 ${rules.team ? 'teams' : 'entries'} — no matches`;
+    if (!g.clubs) return 'no club names given';
+    if (rounds === 0) return `${plural(g.clubs, 'club')} · order of registration`;
+    const left = [
+      g.sameClub.round1 ? `${plural(g.sameClub.round1, 'same-club match', 'same-club matches')} in ${first}` : '',
+      rounds === 2 && g.sameClub.round2 ? `${plural(g.sameClub.round2, 'possible same-club meeting')} in ${second}` : '',
+    ].filter(Boolean);
+    return `${plural(g.clubs, 'club')} · ${left.length ? `${left.join(', ')} could not be avoided` : `no same-club match in ${rounds === 2 ? `${first} or ${second}` : first}`}`;
+  };
+
+  return (
+    <Dialog open onClose={saving ? undefined : onClose} fullWidth maxWidth="sm" fullScreen={fullScreen} data-testid="generate-dialog">
+      <DialogTitle sx={{ pb: 0.5 }}>
+        Generate fixtures
+        <Typography variant="body2" color="text.secondary">
+          {tournament.name} · {FORMAT_LABELS[format]} · {COMPETITION_LABELS[competitionOf(tournament)]}
+        </Typography>
+      </DialogTitle>
+      <DialogContent>
+        {error && <Alert severity="error" sx={{ mb: 1.5 }} data-testid="generate-error">{error}</Alert>}
+        {loading ? (
+          <Box sx={{ display: 'flex', justifyContent: 'center', py: 5 }}><CircularProgress /></Box>
+        ) : result ? (
+          <Box data-testid="generate-result">
+            <Alert severity="success" sx={{ mb: 1.5 }}>{result.message}</Alert>
+            <Stack divider={<Divider flexItem />} spacing={1}>
+              {result.groups.map((g) => (
+                <Box key={g.category} data-testid="generate-result-group">
+                  <Typography variant="body2" fontWeight={700}>
+                    Group {g.group} — {g.category}
+                    {g.contents && <Typography component="span" variant="body2" color="text.secondary"> ({g.contents})</Typography>}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary" component="div">
+                    {entries(g.teams)}{g.matches ? ` · ${plural(g.matches, 'match', 'matches')}` : ''} · {clubLine(g, result.clubRounds)}
+                  </Typography>
+                </Box>
+              ))}
+            </Stack>
+          </Box>
+        ) : rows.length < 2 ? (
+          <Alert severity="info">At least 2 registered {rules.team ? 'teams' : 'players'} are needed before fixtures can be drawn.</Alert>
+        ) : (
+          <>
+            <Typography variant="subtitle2" sx={{ mt: 0.5 }}>1. Which categories play together</Typography>
+            <Typography variant="caption" color="text.secondary" component="div" sx={{ mb: 1 }}>
+              Each registered category gets its own fixtures unless you put it with another: choose the same name under &quot;Plays in&quot; for the categories that should play together (Under 10 and Under 11 → Under 11). The registrations themselves are not changed.
+            </Typography>
+            <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 0.75, mb: 1.25 }}>
+              <Chip
+                label="Each category by itself"
+                size="small"
+                color={groups.length === 0 ? 'primary' : 'default'}
+                variant={groups.length === 0 ? 'filled' : 'outlined'}
+                onClick={() => setPlays(Object.fromEntries(categories.map((c) => [c.name, c.name])))}
+                data-testid="preset-separate"
+              />
+              {paired.length > 0 && (
+                <Chip
+                  label="Two ages together (6-7, 8-9, 10-11 …)"
+                  size="small"
+                  color={JSON.stringify(groups) === JSON.stringify(paired) ? 'primary' : 'default'}
+                  variant={JSON.stringify(groups) === JSON.stringify(paired) ? 'filled' : 'outlined'}
+                  onClick={() => setPlays(Object.fromEntries(categories.map((c) => [c.name, groupNameFor(c.name, paired)])))}
+                  data-testid="preset-pairs"
+                />
+              )}
+            </Stack>
+            <Stack spacing={1.25}>
+              {categories.map((c) => (
+                <Stack key={c.name} direction="row" spacing={1} alignItems="center" data-testid="category-row">
+                  <Box sx={{ flex: 1, minWidth: 0 }}>
+                    <Typography variant="body2" fontWeight={600} noWrap>{c.name}</Typography>
+                    <Typography variant="caption" color="text.secondary">{entries(c.count)}</Typography>
+                  </Box>
+                  <Autocomplete
+                    freeSolo
+                    disableClearable
+                    size="small"
+                    options={options}
+                    value={plays[c.name] ?? c.name}
+                    inputValue={plays[c.name] ?? c.name}
+                    onInputChange={(_, v) => setPlays((p) => ({ ...p, [c.name]: v }))}
+                    sx={{ width: { xs: 170, sm: 240 }, flexShrink: 0 }}
+                    renderInput={(params) => <TextField {...params} label="Plays in" inputProps={{ ...params.inputProps, 'aria-label': `${c.name} plays in`, maxLength: 60 }} />}
+                  />
+                </Stack>
+              ))}
+            </Stack>
+            <Box sx={{ mt: 1.5, p: 1.25, bgcolor: 'action.hover', borderRadius: 1 }} data-testid="fixtures-preview">
+              <Typography variant="caption" fontWeight={700} component="div" sx={{ mb: 0.5 }}>
+                {plural(drawable.length, 'set')} of fixtures will be drawn
+              </Typography>
+              {fixtures.map((f) => (
+                <Typography key={f.name} variant="caption" component="div" color={f.count >= 2 ? 'text.primary' : 'warning.dark'} data-testid="fixtures-preview-row">
+                  <strong>{f.name}</strong> — {entries(f.count)}
+                  {(f.parts.length > 1 || f.parts[0].name !== f.name) && ` (${f.parts.map((p) => `${p.name}: ${p.count}`).join(' + ')})`}
+                  {f.count < 2 && ` · needs at least 2 — no matches`}
+                </Typography>
+              ))}
+            </Box>
+
+            <Typography variant="subtitle2" sx={{ mt: 2.5 }}>2. Players of the same club</Typography>
+            <Typography variant="caption" color="text.secondary" component="div" sx={{ mb: 0.5 }}>
+              {league
+                ? 'In a league everyone meets everyone; this decides who meets on the first matchdays.'
+                : 'The draw can mix the players so that two of the same club do not meet early, as far as the numbers allow.'}
+            </Typography>
+            <RadioGroup value={String(clubRounds)} onChange={(e) => setClubRounds(Number(e.target.value) as ClubRounds)}>
+              {([
+                [2, `Mix the draw, same club apart in ${first} and ${second}`],
+                [1, `Mix the draw, same club apart in ${first}`],
+                [0, 'As before: in the order of registration, clubs not looked at'],
+              ] as [ClubRounds, string][]).map(([value, label]) => (
+                <FormControlLabel
+                  key={value}
+                  value={String(value)}
+                  control={<Radio size="small" inputProps={{ 'aria-label': label }} />}
+                  label={
+                    <Typography variant="body2">
+                      {label}
+                      {value === usual && <Typography component="span" variant="caption" color="text.secondary"> — usual for {COMPETITION_LABELS[competitionOf(tournament)]}</Typography>}
+                    </Typography>
+                  }
+                  sx={{ alignItems: 'flex-start', '& .MuiRadio-root': { pt: 0.5 }, mb: 0.25 }}
+                />
+              ))}
+            </RadioGroup>
+            <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.5 }} data-testid="clubs-read">
+              {clubs.clubs.length === 0
+                ? 'Nobody gave a club name, so there is nothing to keep apart: a mixed draw is simply random.'
+                : <>Clubs as read from the registrations: {clubs.clubs.map((c) => `${c.name} ${c.count}${c.alsoWritten.length ? ` (also written ${c.alsoWritten.map((w) => `“${w}”`).join(', ')})` : ''}`).join(' · ')}{clubs.without ? ` · no club ${clubs.without}` : ''}. A wrong club name is corrected under Registrations → edit.</>}
+            </Typography>
+
+            {existing.total > 0 && (
+              <Alert severity={existing.started ? 'error' : 'warning'} sx={{ mt: 2 }} data-testid="generate-replace">
+                The {plural(existing.total, 'match', 'matches')} this tournament already has will be replaced by the new draw.
+                {existing.started > 0 && ` ${plural(existing.started, 'of them is', 'of them are')} live or finished — their scores will be lost.`}
+              </Alert>
+            )}
+          </>
+        )}
+      </DialogContent>
+      <DialogActions sx={{ px: 3, pb: 2 }}>
+        {result ? (
+          <Button variant="contained" onClick={onClose}>Done</Button>
+        ) : (
+          <>
+            <Button onClick={onClose} disabled={saving}>Cancel</Button>
+            <Button variant="contained" color="secondary" onClick={generate} disabled={saving || loading || drawable.length === 0} data-testid="generate-go">
+              {saving ? 'Drawing…' : existing.total > 0 ? 'Replace with a new draw' : 'Generate fixtures'}
+            </Button>
+          </>
+        )}
+      </DialogActions>
+    </Dialog>
+  );
+}

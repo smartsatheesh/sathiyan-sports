@@ -31,7 +31,7 @@
   } from '@mui/material';
   import { ContentCopy } from '@mui/icons-material';
   import UpiPaymentDialog from "../../components/UpiPaymentDialog";
-  import { entryFee, sportRules } from "../../lib/tournamentSports";
+  import { competitionOf, entryFee, sportRules } from "../../lib/tournamentSports";
 
   interface Tournament {
     _id: string;
@@ -40,6 +40,7 @@
     startDate: string;
     venue: string;
     status: string;
+    competition?: string;
   }
 
   export default function TournamentRegistrationPage() {
@@ -83,6 +84,24 @@
     // Fields depend on the sport: a team for football/cricket, Kata/Kumite for karate, pairs for badminton
     const rules = sportRules(selectedTournament?.sport);
     const needsPartner = rules.partnerEvents.includes(formData.eventType);
+    // An inter-club tournament is drawn club against club: the club name is needed
+    const interclub = competitionOf(selectedTournament) === 'interclub';
+    // Clubs already entered for this tournament, offered so that club-mates use one spelling
+    const [clubSuggestions, setClubSuggestions] = useState<string[]>([]);
+    useEffect(() => {
+      setClubSuggestions([]);
+      if (!formData.tournamentId) return;
+      let gone = false;
+      fetch(`/api/tournaments/${formData.tournamentId}/clubs`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (!gone && d?.success && Array.isArray(d.clubs)) setClubSuggestions(d.clubs);
+        })
+        .catch(() => {});
+      return () => {
+        gone = true;
+      };
+    }, [formData.tournamentId]);
 
     // Pick valid defaults whenever the tournament (and so the sport) changes
     useEffect(() => {
@@ -162,6 +181,10 @@
       }
       if (needsPartner && !formData.partnerName.trim()) {
         setValidationSnack("Please enter your partner's name");
+        return;
+      }
+      if (interclub && !formData.clubName.trim()) {
+        setValidationSnack('Please enter your club or academy name — this is an inter-club tournament');
         return;
       }
 
@@ -345,8 +368,17 @@
                     placeholder="e.g. Sathiyan Multi Sport Club"
                     value={formData.clubName}
                     onChange={(e) => setFormData((prev) => ({ ...prev, clubName: e.target.value }))}
-                    helperText="Optional — enter your club or academy name"
+                    required={interclub}
+                    inputProps={{ list: 'club-suggestions', maxLength: 80 }}
+                    helperText={interclub
+                      ? 'Inter-club tournament: enter your club or academy, spelt the same as your club-mates'
+                      : 'Optional — enter your club or academy name'}
                   />
+                  <datalist id="club-suggestions">
+                    {clubSuggestions.map((c) => (
+                      <option key={c} value={c} />
+                    ))}
+                  </datalist>
                 </Grid>
 
                 {needsPartner && (

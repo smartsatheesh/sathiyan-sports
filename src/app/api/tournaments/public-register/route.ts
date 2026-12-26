@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { connectToMongoose } from '../../../server/mongodb';
 import Tournament from '../../../models/Tournament';
 import Player from '../../../models/Player';
-import { divisionFor, entryFee, sportRules } from '@/app/lib/tournamentSports';
+import { divisionFor, entryFee, sportRules, competitionOf } from '@/app/lib/tournamentSports';
 
 export async function POST(request: NextRequest) {
   try {
@@ -80,6 +80,10 @@ export async function POST(request: NextRequest) {
     }
     if (rules.team && !String(captainName || '').trim()) {
       return NextResponse.json({ success: false, error: "Please enter the captain's name" }, { status: 400 });
+    }
+    // An inter-club tournament is drawn club against club, so the club must be known
+    if (competitionOf(tournament) === 'interclub' && !String(clubName || '').trim()) {
+      return NextResponse.json({ success: false, error: 'Please enter your club or academy name — this is an inter-club tournament' }, { status: 400 });
     }
 
     if (tournament.status !== 'upcoming') {

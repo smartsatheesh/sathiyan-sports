@@ -38,6 +38,7 @@ export async function GET() {
           name: tournament.name,
           sport: tournament.sport,
           type: tournament.type,
+          competition: tournament.competition === 'interclub' ? 'interclub' : 'open',
           status: tournament.status,
           description: tournament.description,
           startDate: tournament.startDate,

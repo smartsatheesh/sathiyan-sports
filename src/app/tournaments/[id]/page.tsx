@@ -75,6 +75,7 @@ interface Player {
   name: string;
   partnerName?: string;
   category?: string;
+  clubName?: string;
 }
 
 const ROUND_ORDER = ["Preliminary", "Round of 64", "Round of 32", "Round of 16", "Quarter Final", "Semi Final", "Final"];
@@ -194,6 +195,18 @@ export default function TournamentDetailPage({ params }: { params: { id: string 
   }, [categories, category]);
 
   const inCategory = (m: Match) => categories.length <= 1 || m.category === category;
+
+  // The club each entry gave at registration, shown under its name in the bracket
+  const clubOf = useMemo(() => {
+    const key = (name?: string, partner?: string) => `${(name || "").trim().toLowerCase()}|${(partner || "").trim().toLowerCase()}`;
+    const byTeam = new Map<string, string>();
+    const byName = new Map<string, string>();
+    players.forEach((p) => {
+      byTeam.set(key(p.name, p.partnerName), p.clubName || "");
+      if (!byName.has(key(p.name))) byName.set(key(p.name), p.clubName || "");
+    });
+    return (name?: string, partner?: string) => byTeam.get(key(name, partner)) ?? byName.get(key(name)) ?? "";
+  }, [players]);
 
   const grouped = useMemo(() => {
     const list = matches.filter(inCategory).filter((m) => {
@@ -377,7 +390,7 @@ export default function TournamentDetailPage({ params }: { params: { id: string 
         {tab === "bracket" && (
           <Box sx={{ overflowX: "auto", mx: { xs: -2, sm: 0 }, px: { xs: 2, sm: 0 } }}>
             {matches.length ? (
-              <TournamentBracket matches={knockoutMatches as any} />
+              <TournamentBracket matches={knockoutMatches as any} clubOf={clubOf} />
             ) : (
               <Typography color="text.secondary" textAlign="center" sx={{ py: 6 }}>The bracket appears once fixtures are drawn.</Typography>
             )}
@@ -394,7 +407,7 @@ export default function TournamentDetailPage({ params }: { params: { id: string 
                   </Box>
                   <Box sx={{ minWidth: 0 }}>
                     <Typography fontWeight={700} noWrap>{team(p.name, p.partnerName)}</Typography>
-                    {p.category && <Typography variant="caption" color="text.secondary">{p.category}</Typography>}
+                    {(p.category || p.clubName) && <Typography variant="caption" color="text.secondary" noWrap component="div">{[p.category, p.clubName].filter(Boolean).join(" · ")}</Typography>}
                   </Box>
                 </Card>
               </Grid>

@@ -86,7 +86,8 @@ export async function POST(request: NextRequest) {
       category,
       format,
       qualifiers,
-      legs
+      legs,
+      competition
     } = body;
 
     // Validate required fields
@@ -116,6 +117,7 @@ export async function POST(request: NextRequest) {
       format: ['league', 'league_knockout'].includes(format) ? format : 'knockout',
       qualifiers: [2, 4, 8].includes(Number(qualifiers)) ? Number(qualifiers) : 4,
       legs: Number(legs) === 2 ? 2 : 1,
+      competition: competition === 'interclub' ? 'interclub' : 'open',
       createdBy: user._id,
       status: 'upcoming'
     });

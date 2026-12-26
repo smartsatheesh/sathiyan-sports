@@ -51,10 +51,12 @@ interface Props {
   isAdmin?: boolean;
   onMatchClick?: (match: BracketMatch) => void;
   onShuffleRound?: (round: string) => void;
+  /** The club an entry gave at registration, shown small under its name ("" = none) */
+  clubOf?: (name?: string, partner?: string) => string;
 }
 
 /** Pictorial single-elimination bracket with measured SVG connector lines between rounds. */
-export default function TournamentBracket({ matches, isAdmin = false, onMatchClick, onShuffleRound }: Props) {
+export default function TournamentBracket({ matches, isAdmin = false, onMatchClick, onShuffleRound, clubOf }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const boxRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const [lines, setLines] = useState<Array<{ x1: number; y1: number; x2: number; y2: number; key: string }>>([]);
@@ -123,6 +125,15 @@ export default function TournamentBracket({ matches, isAdmin = false, onMatchCli
     const isLive = m.status === 'live';
     const p1Wins = isDone && m.winnerName === m.player1Name;
     const p2Wins = isDone && m.winnerName === m.player2Name;
+    const known = (name?: string) => Boolean(name) && name !== 'TBD';
+    const club1 = clubOf && known(m.player1Name) ? clubOf(m.player1Name, m.player1Partner) : '';
+    const club2 = clubOf && known(m.player2Name) ? clubOf(m.player2Name, m.player2Partner) : '';
+    const clubLine = (club: string) =>
+      club ? (
+        <Typography variant="caption" color="text.secondary" noWrap component="div" sx={{ fontSize: '0.66rem', lineHeight: 1.2 }} data-testid="bracket-club">
+          {club}
+        </Typography>
+      ) : null;
     return (
       <Box
         key={m._id}
@@ -146,18 +157,24 @@ export default function TournamentBracket({ matches, isAdmin = false, onMatchCli
           {isLive && <Chip label="LIVE" size="small" color="error" sx={{ height: 16, fontSize: '0.6rem' }} />}
         </Box>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', px: 1, py: 0.75, borderBottom: '1px solid #eee' }}>
-          <Typography variant="body2" fontWeight={p1Wins ? 800 : 500} color={p1Wins ? 'success.main' : 'text.primary'} noWrap sx={{ maxWidth: width - 80 }}>
-            {m.player1TeamId ? `${m.player1TeamId} ` : ''}{m.player1Name || 'TBD'}
-            {m.player1Partner ? ` / ${m.player1Partner}` : ''}
-          </Typography>
+          <Box sx={{ minWidth: 0, maxWidth: width - 80 }}>
+            <Typography variant="body2" fontWeight={p1Wins ? 800 : 500} color={p1Wins ? 'success.main' : 'text.primary'} noWrap>
+              {m.player1TeamId ? `${m.player1TeamId} ` : ''}{m.player1Name || 'TBD'}
+              {m.player1Partner ? ` / ${m.player1Partner}` : ''}
+            </Typography>
+            {clubLine(club1)}
+          </Box>
           {p1Wins && <EmojiEvents sx={{ fontSize: 14, color: '#FFD700' }} />}
           {isDone && <Typography variant="body2" fontWeight={700}>{m.score?.player1Sets ?? 0}</Typography>}
         </Box>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', px: 1, py: 0.75 }}>
-          <Typography variant="body2" fontWeight={p2Wins ? 800 : 500} color={p2Wins ? 'success.main' : 'text.primary'} noWrap sx={{ maxWidth: width - 80 }}>
-            {m.player2TeamId ? `${m.player2TeamId} ` : ''}{m.player2Name || 'TBD'}
-            {m.player2Partner ? ` / ${m.player2Partner}` : ''}
-          </Typography>
+          <Box sx={{ minWidth: 0, maxWidth: width - 80 }}>
+            <Typography variant="body2" fontWeight={p2Wins ? 800 : 500} color={p2Wins ? 'success.main' : 'text.primary'} noWrap>
+              {m.player2TeamId ? `${m.player2TeamId} ` : ''}{m.player2Name || 'TBD'}
+              {m.player2Partner ? ` / ${m.player2Partner}` : ''}
+            </Typography>
+            {clubLine(club2)}
+          </Box>
           {p2Wins && <EmojiEvents sx={{ fontSize: 14, color: '#FFD700' }} />}
           {isDone && <Typography variant="body2" fontWeight={700}>{m.score?.player2Sets ?? 0}</Typography>}
         </Box>

@@ -1,5 +1,5 @@
 import mongoose, { Document, Schema } from 'mongoose';
-import { SPORT_KEYS, TournamentSport } from '../lib/tournamentSports';
+import { COMPETITIONS, Competition, SPORT_KEYS, TournamentSport } from '../lib/tournamentSports';
 
 export interface ITournament extends Document {
   name: string;
@@ -20,6 +20,10 @@ export interface ITournament extends Document {
   format?: 'knockout' | 'league' | 'league_knockout';
   qualifiers?: number; // league_knockout: teams that go through to the knockout (2, 4 or 8)
   legs?: number; // league: 1 = play each team once, 2 = home and away
+  competition?: Competition; // "Tournament type": open or inter-club (missing on older tournaments = open)
+  // Registered categories that play one set of fixtures ("Under 11" = Under 10 + Under 11), as
+  // chosen the last time fixtures were generated; empty = each category by itself
+  fixtureGroups?: { name: string; categories: string[] }[];
   createdBy: mongoose.Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
@@ -125,6 +129,18 @@ const TournamentSchema = new Schema<ITournament>({
     type: Number,
     enum: [1, 2],
     default: 1
+  },
+  competition: {
+    type: String,
+    enum: COMPETITIONS
+  },
+  fixtureGroups: {
+    type: [{
+      _id: false,
+      name: { type: String, trim: true },
+      categories: [{ type: String, trim: true }]
+    }],
+    default: undefined
   },
   createdBy: {
     type: Schema.Types.ObjectId,

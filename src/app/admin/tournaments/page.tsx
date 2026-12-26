@@ -19,6 +19,7 @@ import {
   DialogActions,
   TextField,
   FormControl,
+  FormHelperText,
   InputLabel,
   Select,
   MenuItem,
@@ -60,7 +61,9 @@ import TournamentBracket from '../../components/TournamentBracket';
 import LeagueTable from '../../components/LeagueTable';
 import { FORMAT_LABELS, TournamentFormat, qualifierCount } from '../../lib/league';
 import { canEditTournaments } from '../../lib/roles';
-import { SCORE_LABEL, SPORT_KEYS, TOURNAMENT_SPORTS, divisionOptions, sportRules } from '../../lib/tournamentSports';
+import { COMPETITIONS, COMPETITION_LABELS, Competition, SCORE_LABEL, SPORT_KEYS, TOURNAMENT_SPORTS, competitionOf, divisionOptions, sportRules } from '../../lib/tournamentSports';
+import GenerateFixturesDialog from '../../components/tournaments/GenerateFixturesDialog';
+import { FixtureGroup, groupContents, normalizeGroups } from '../../lib/draw';
 import { useSiteSettings } from '../../hooks/useSiteSettings';
 
 interface Tournament {
@@ -81,6 +84,10 @@ interface Tournament {
   format?: TournamentFormat;
   qualifiers?: number;
   legs?: number;
+  /** "Tournament type": open or inter-club (missing on older tournaments = open) */
+  competition?: Competition;
+  /** Registered categories that play one set of fixtures, as chosen at the last draw */
+  fixtureGroups?: FixtureGroup[];
   createdBy: {
     name: string;
     email: string;
@@ -193,7 +200,9 @@ export default function AdminTournamentDashboard() {
   const [regSaving, setRegSaving] = useState(false);
 
   // Registered players for match creation dropdowns
-  const [registeredPlayers, setRegisteredPlayers] = useState<Array<{ id: string; label: string; name: string; partner: string }>>([]);
+  const [registeredPlayers, setRegisteredPlayers] = useState<Array<{ id: string; label: string; name: string; partner: string; club: string }>>([]);
+  // The "Generate fixtures" dialog (which categories play together, how clubs are drawn)
+  const [generateDialog, setGenerateDialog] = useState(false);
 
   // Dialog states
   const [tournamentDialog, setTournamentDialog] = useState(false);
@@ -218,7 +227,8 @@ export default function AdminTournamentDashboard() {
     category: 'Open',
     format: 'knockout' as TournamentFormat,
     qualifiers: 4,
-    legs: 1
+    legs: 1,
+    competition: 'open' as Competition
   });
 
   const [matchForm, setMatchForm] = useState({
@@ -255,6 +265,16 @@ export default function AdminTournamentDashboard() {
     }
   });
 
+  // A link from the Money page: /admin/tournaments?tab=registrations&q=<name> opens the
+  // Registrations tab on that entry
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('tab') !== 'registrations') return;
+    setActiveTab(3);
+    const q = params.get('q');
+    if (q) setRegFilters((p) => ({ ...p, search: q }));
+  }, []);
+
   // Check admin access
   useEffect(() => {
     if (status === 'loading') return;
@@ -278,6 +298,7 @@ export default function AdminTournamentDashboard() {
           label: `I${idx + 1} — ${r.name}${r.partnerName ? ` / ${r.partnerName}` : ''}`,
           name: r.name,
           partner: r.partnerName || '',
+          club: r.clubName || '',
         })));
       }
     } catch { /* silently ignore */ }
@@ -636,7 +657,8 @@ export default function AdminTournamentDashboard() {
       category: 'Open',
       format: 'knockout',
       qualifiers: 4,
-      legs: 1
+      legs: 1,
+      competition: 'open'
     });
   };
 
@@ -670,7 +692,8 @@ export default function AdminTournamentDashboard() {
       category: tournament.category,
       format: tournament.format || 'knockout',
       qualifiers: tournament.qualifiers || 4,
-      legs: tournament.legs || 1
+      legs: tournament.legs || 1,
+      competition: competitionOf(tournament)
     });
     setTournamentDialog(true);
   };
@@ -689,6 +712,19 @@ export default function AdminTournamentDashboard() {
   const singleScore = rules.scoring !== 'sets';
   const drawWord = rules.scoring === 'runs' ? 'Tie' : 'Draw';
   const hasLeague = matches.some((m) => m.stage === 'league');
+  // What each fixture group holds when categories were put together ("Under 10 + Under 11")
+  const fixtureGroups = useMemo(() => normalizeGroups(currentTournament?.fixtureGroups), [currentTournament]);
+  // The club each registered entry gave, to show beside its name in the fixtures
+  const clubOf = useMemo(() => {
+    const key = (name?: string, partner?: string) => `${(name || '').trim().toLowerCase()}|${(partner || '').trim().toLowerCase()}`;
+    const byTeam = new Map<string, string>();
+    const byName = new Map<string, string>();
+    registeredPlayers.forEach((p) => {
+      byTeam.set(key(p.name, p.partner), p.club);
+      if (!byName.has(key(p.name))) byName.set(key(p.name), p.club);
+    });
+    return (name?: string, partner?: string) => byTeam.get(key(name, partner)) ?? byName.get(key(name)) ?? '';
+  }, [registeredPlayers]);
 
   // Dynamic grouping: one bracket per registered category (Group A, B, C...), sized to
   // however many teams actually registered under it — nothing hardcoded.
@@ -927,7 +963,10 @@ export default function AdminTournamentDashboard() {
                       {tournament.sport}
                     </Box>
                   </TableCell>
-                  <TableCell>{tournament.type}</TableCell>
+                  <TableCell>
+                    {tournament.type}
+                    <Typography variant="caption" color="text.secondary" component="div">{COMPETITION_LABELS[competitionOf(tournament)]}</Typography>
+                  </TableCell>
                   <TableCell>
                     <Chip 
                       label={tournament.status}
@@ -977,27 +1016,8 @@ export default function AdminTournamentDashboard() {
               color="secondary"
               size="small"
               startIcon={<EmojiEvents />}
-              onClick={async () => {
-                const fmt = rules.formats.includes(currentTournament?.format || 'knockout') ? currentTournament?.format || 'knockout' : 'knockout';
-                const what = fmt === 'league'
-                  ? 'league fixtures (every team plays every other team)'
-                  : fmt === 'league_knockout'
-                    ? 'league fixtures plus the knockout matches that follow (filled from the league table)'
-                    : 'a knockout bracket';
-                if (!confirm(`Generate ${what} from the registered teams? Existing matches will be replaced.`)) return;
-                const res = await fetch(`/api/tournaments/${selectedTournament}/generate-fixtures`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ force: true }),
-                });
-                const data = await res.json();
-                if (data.success) {
-                  fetchMatches(selectedTournament);
-                  alert(data.message);
-                } else {
-                  alert(data.error || 'Failed to generate fixtures');
-                }
-              }}
+              onClick={() => setGenerateDialog(true)}
+              data-testid="generate-fixtures"
             >
               Generate Fixtures
             </Button>}
@@ -1045,9 +1065,9 @@ export default function AdminTournamentDashboard() {
 
           {matchesByGroup.length > 0 && fixturesView === 'bracket' && matchesByGroup.map(({ letter, category, matches: groupMatches }) => (
             <Box key={category} sx={{ mb: 4 }}>
-              {matchesByGroup.length > 1 && (
-                <Typography variant="subtitle1" fontWeight={800} sx={{ mb: 1.5 }}>
-                  Group {letter} <Typography component="span" variant="body2" color="text.secondary">— {category} ({groupMatches.length} match{groupMatches.length !== 1 ? 'es' : ''})</Typography>
+              {(matchesByGroup.length > 1 || Boolean(groupContents(category, fixtureGroups))) && (
+                <Typography variant="subtitle1" fontWeight={800} sx={{ mb: 1.5 }} data-testid="group-heading">
+                  Group {letter} <Typography component="span" variant="body2" color="text.secondary">— {category}{groupContents(category, fixtureGroups) ? ` (${groupContents(category, fixtureGroups)})` : ''} ({groupMatches.length} match{groupMatches.length !== 1 ? 'es' : ''})</Typography>
                 </Typography>
               )}
               {groupMatches.some((m) => m.stage === 'league') && (
@@ -1066,6 +1086,7 @@ export default function AdminTournamentDashboard() {
                     isAdmin={owner}
                     onMatchClick={(m) => openEditScore(m as unknown as Match)}
                     onShuffleRound={(round) => handleShuffleRound(round, category)}
+                    clubOf={clubOf}
                   />
                 </Paper>
               )}
@@ -1096,6 +1117,8 @@ export default function AdminTournamentDashboard() {
                   const p2display = id2 ? `${id2} (${match.player2Name})` : (match.player2Name || 'TBD');
                   const p1label = p1display + (match.player1Partner ? ` / ${match.player1Partner}` : '');
                   const p2label = p2display + (match.player2Partner ? ` / ${match.player2Partner}` : '');
+                  const club1 = clubOf(match.player1Name, match.player1Partner);
+                  const club2 = clubOf(match.player2Name, match.player2Partner);
                   return (
                     <Grid item xs={12} md={6} lg={4} key={match._id}>
                       <Card sx={{
@@ -1122,6 +1145,7 @@ export default function AdminTournamentDashboard() {
                                 sx={{ color: isDone && match.winnerName === match.player1Name ? 'success.main' : 'text.primary' }}>
                                 {p1label}
                               </Typography>
+                              {club1 && <Typography variant="caption" color="text.secondary" component="div" data-testid="match-club">{club1}</Typography>}
                             </Box>
                             <Box sx={{ textAlign: 'center', minWidth: 60 }}>
                               {isDone && (
@@ -1141,6 +1165,7 @@ export default function AdminTournamentDashboard() {
                                 sx={{ color: isDone && match.winnerName === match.player2Name ? 'success.main' : 'text.primary' }}>
                                 {p2label}
                               </Typography>
+                              {club2 && <Typography variant="caption" color="text.secondary" component="div" data-testid="match-club">{club2}</Typography>}
                             </Box>
                           </Box>
 
@@ -1517,6 +1542,19 @@ export default function AdminTournamentDashboard() {
         </DialogActions>
       </Dialog>
 
+      {generateDialog && currentTournament && (
+        <GenerateFixturesDialog
+          tournament={currentTournament}
+          existing={{ total: matches.length, started: matches.filter((m) => m.status === 'live' || m.status === 'completed').length }}
+          onClose={() => setGenerateDialog(false)}
+          onDone={() => {
+            fetchMatches(selectedTournament);
+            fetchTournaments(); // the grouping it used is kept on the tournament
+            fetchRegisteredPlayers(selectedTournament);
+          }}
+        />
+      )}
+
       {/* Tournament Dialog */}
       <Dialog open={tournamentDialog} onClose={(_, reason) => { if (reason !== 'backdropClick') setTournamentDialog(false); }} maxWidth="md" fullWidth>
         <DialogTitle>
@@ -1557,16 +1595,36 @@ export default function AdminTournamentDashboard() {
             </Grid>
             <Grid item xs={6} md={3}>
               <FormControl fullWidth>
-                <InputLabel>Type</InputLabel>
+                <InputLabel>Played as</InputLabel>
                 <Select
                   value={tournamentForm.type}
                   onChange={(e) => setTournamentForm({ ...tournamentForm, type: e.target.value })}
-                  label="Type"
+                  label="Played as"
                 >
                   <MenuItem value="singles">Singles</MenuItem>
                   <MenuItem value="doubles">Doubles</MenuItem>
                   <MenuItem value="team">Team</MenuItem>
                 </Select>
+              </FormControl>
+            </Grid>
+            <Grid item xs={12} md={6}>
+              <FormControl fullWidth>
+                <InputLabel>Tournament type</InputLabel>
+                <Select
+                  value={tournamentForm.competition}
+                  onChange={(e) => setTournamentForm({ ...tournamentForm, competition: e.target.value as Competition })}
+                  label="Tournament type"
+                  inputProps={{ 'aria-label': 'Tournament type' }}
+                >
+                  {COMPETITIONS.map((c) => (
+                    <MenuItem key={c} value={c}>{COMPETITION_LABELS[c]}</MenuItem>
+                  ))}
+                </Select>
+                <FormHelperText>
+                  {tournamentForm.competition === 'interclub'
+                    ? 'Clubs against each other: the club name is asked at registration, and the draw keeps players of one club apart in the first and second round.'
+                    : 'Anyone may enter: the draw keeps players of one club apart in the first round.'}
+                </FormHelperText>
               </FormControl>
             </Grid>
             {sportRules(tournamentForm.sport).formats.length > 1 && (

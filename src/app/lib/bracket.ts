@@ -23,14 +23,14 @@ export interface BracketMatchDoc {
 
 const TBD: BracketTeam = { name: 'TBD', partner: '', teamId: '' };
 
-function nextPowerOfTwo(n: number): number {
+export function nextPowerOfTwo(n: number): number {
   let p = 1;
   while (p < n) p *= 2;
   return p;
 }
 
 // Classic bracket seeding order (1 & 2 seeds land on opposite ends, etc.)
-function seedOrder(size: number): number[] {
+export function seedOrder(size: number): number[] {
   let order = [1, 2];
   while (order.length < size) {
     const s = order.length * 2;

@@ -106,6 +106,11 @@ export async function PUT(
       'maxParticipants', 'registrationDeadline', 'startDate', 
       'endDate', 'venue', 'category', 'status', 'format', 'qualifiers', 'legs'
     ];
+    // "Tournament type": only the two known values are stored
+    if (body.competition !== undefined) {
+      tournament.competition = body.competition === 'interclub' ? 'interclub' : 'open';
+    }
+
 
     updateFields.forEach(field => {
       if (body[field] !== undefined) {
