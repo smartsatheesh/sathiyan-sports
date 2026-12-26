@@ -310,6 +310,15 @@ export default function AdminDashboard() {
   // Sport as on the booking page (/bookslot)
   const [bookingSportFilter, setBookingSportFilter] = useState<string>('all');
 
+  // A link from the Money page: /admin/manage?bookingDate=2026-12-12 opens on that play date's bookings
+  useEffect(() => {
+    const day = new URLSearchParams(window.location.search).get('bookingDate') || '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
+    setBookingDateFilter('all');
+    setBookingStartDateFilter(day);
+    setBookingEndDateFilter(day);
+  }, []);
+
   // The bookings the table shows: sport, day, date range and alerts filters together
   const filteredBookings = useMemo(() => {
     const today = startOfDay(new Date());

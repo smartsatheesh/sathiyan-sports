@@ -282,6 +282,13 @@ export default function AdminFeesPage() {
   // Champion type exactly as registered (the same four as the registration form)
   const [group, setGroup] = useState<string>("all");
   const [query, setQuery] = useState("");
+  // A link from the Money page: /admin/fees?q=S26086 opens on that member, whatever their fee state
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search).get("q");
+    if (!q) return;
+    setQuery(q);
+    setTab("all");
+  }, []);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [history, setHistory] = useState<Record<string, Period[]>>({});
 

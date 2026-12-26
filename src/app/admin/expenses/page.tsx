@@ -34,7 +34,7 @@ import {
   useMediaQuery,
   useTheme,
 } from "@mui/material";
-import { Add, ChevronLeft, ChevronRight, DeleteOutline, Download, EditOutlined, Search } from "@mui/icons-material";
+import { Add, ChevronLeft, ChevronRight, DeleteOutline, Download, EditOutlined, OpenInNew, Search } from "@mui/icons-material";
 import { useSession } from "next-auth/react";
 import { useSiteSettings } from "@/app/hooks/useSiteSettings";
 import { CHAMP_TYPES } from "@/app/lib/pricing";
@@ -101,6 +101,36 @@ interface UnrecordedItem {
   date: string; // YYYY-MM-DD the money came in
 }
 
+// One payment the app counted as money in: a member's fee, a paid booking or a tournament entry
+type FeeTiming = "current" | "earlier" | "later";
+interface IncomeItem {
+  kind: "fee" | "booking" | "tournament";
+  id: string;
+  title: string;
+  detail: string;
+  amount: number;
+  date: string; // YYYY-MM-DD the money came in
+  category: string; // its "Money in by source" line
+  receivedBy: string; // "" = nobody named
+  paidFor?: FeeTiming; // fees: for the month it was paid in, an earlier one (late) or a later one (ahead)
+  find?: string; // ChampID / play date: what finds it where it was recorded
+}
+type FeeTimingTotals = Record<FeeTiming, { total: number; count: number }>;
+
+// Which of those payments the list behind a figure shows. `what` is "all", "kind:fee",
+// "kind:booking" or "cat:<a Money in by source line>".
+interface ItemFilter {
+  what: string;
+  receiver: string; // "all", a name, or "Not recorded"
+  paidFor: "all" | FeeTiming;
+}
+const ALL = "all";
+const itemFilter = (f: Partial<ItemFilter> = {}): ItemFilter => ({ what: ALL, receiver: ALL, paidFor: ALL, ...f });
+const matchesItem = (i: IncomeItem, f: ItemFilter) =>
+  (f.what === ALL || (f.what.startsWith("kind:") ? i.kind === f.what.slice(5) : i.category === f.what.slice(4))) &&
+  (f.receiver === ALL || (i.kind !== "tournament" && (i.receivedBy || NOT_RECORDED) === f.receiver)) &&
+  (f.paidFor === ALL || (i.kind === "fee" && (i.paidFor || "current") === f.paidFor));
+
 interface Summary {
   total: number;
   previousTotal: number;
@@ -108,7 +138,7 @@ interface Summary {
   byCategory: Breakdown[];
   byPerson: Breakdown[];
   byMethod: Breakdown[];
-  income: { fees: number; bookings: number; tournaments: number; other: number; byCategory: Breakdown[]; sources: IncomeSource[]; byReceiver: IncomeReceiver[]; unrecorded: UnrecordedItem[]; total: number };
+  income: { fees: number; bookings: number; tournaments: number; other: number; byCategory: Breakdown[]; sources: IncomeSource[]; byReceiver: IncomeReceiver[]; unrecorded: UnrecordedItem[]; items: IncomeItem[]; feeTiming: FeeTimingTotals; total: number };
   net: number;
   reserve: { tracked: boolean; opening: number | null; closing: number | null; openingBalance: number; openingMonth: string };
 }
@@ -228,7 +258,7 @@ const phoneOnly = { display: { xs: "inline", sm: "none" } } as const;
 // Money in by source, under the same names as the registration form (sport · champion type) and
 // the booking page (sport booking): what the app recorded beside the money-in entries typed
 // under that category, so cash in hand can be tallied line by line.
-function IncomeSources({ rows, total, onPick }: { rows: IncomeSource[]; total: number; onPick: (name: string) => void }) {
+function IncomeSources({ rows, total, onPick, onOpen }: { rows: IncomeSource[]; total: number; onPick: (name: string) => void; onOpen: (f: Partial<ItemFilter>) => void }) {
   const app = rows.reduce((s, r) => s + r.app, 0);
   const entered = rows.reduce((s, r) => s + r.entered, 0);
   const kinds = (["membership", "booking", "other"] as IncomeKind[]).filter((k) => rows.some((r) => r.kind === k));
@@ -254,14 +284,26 @@ function IncomeSources({ rows, total, onPick }: { rows: IncomeSource[]; total: n
                 <React.Fragment key={k}>
                   <TableRow sx={{ "& td": { bgcolor: "action.hover", fontWeight: 700, fontSize: 12 } }}>
                     <TableCell>{KIND_TITLES[k]}</TableCell>
-                    <TableCell sx={numCell}>{dashOr(group.reduce((s, r) => s + r.app, 0))}</TableCell>
+                    <TableCell sx={numCell}>
+                      {group.some((r) => r.app) ? (
+                        <Link component="button" type="button" underline="always" color="inherit" onClick={() => onOpen(k === "membership" ? { what: "kind:fee" } : k === "booking" ? { what: "kind:booking" } : { what: "kind:tournament" })} aria-label={`Show the ${KIND_TITLES[k].toLowerCase()} recorded in the app`} sx={{ ...amountLinkSx, fontWeight: 700, fontSize: 12 }}>
+                          {rupees(group.reduce((s, r) => s + r.app, 0))}
+                        </Link>
+                      ) : "–"}
+                    </TableCell>
                     <TableCell sx={numCell}>{dashOr(group.reduce((s, r) => s + r.entered, 0))}</TableCell>
                     <TableCell sx={numCell}>{rupees(group.reduce((s, r) => s + r.total, 0))}</TableCell>
                   </TableRow>
                   {group.map((r) => (
                     <TableRow key={r.name}>
                       <TableCell>{r.name}</TableCell>
-                      <TableCell sx={{ ...numCell, color: r.app ? "text.primary" : "text.disabled" }}>{dashOr(r.app)}</TableCell>
+                      <TableCell sx={{ ...numCell, color: r.app ? "text.primary" : "text.disabled" }}>
+                        {r.app ? (
+                          <Link component="button" type="button" underline="always" onClick={() => onOpen({ what: `cat:${r.name}` })} aria-label={`Show the ${r.name} payments recorded in the app`} sx={amountLinkSx} data-testid="source-app">
+                            {rupees(r.app)}
+                          </Link>
+                        ) : "–"}
+                      </TableCell>
                       <TableCell sx={{ ...numCell, color: r.entered ? "text.primary" : "text.disabled" }}>
                         {r.entered ? (
                           <Link component="button" type="button" underline="always" onClick={() => onPick(r.name)} aria-label={`Show and edit the ${r.name} entries`} sx={amountLinkSx}>
@@ -277,7 +319,13 @@ function IncomeSources({ rows, total, onPick }: { rows: IncomeSource[]; total: n
             })}
             <TableRow sx={{ "& td": { borderBottom: 0, fontWeight: 700 } }}>
               <TableCell>Total</TableCell>
-              <TableCell sx={numCell}>{rupees(app)}</TableCell>
+              <TableCell sx={numCell}>
+                {app ? (
+                  <Link component="button" type="button" underline="always" color="inherit" onClick={() => onOpen({})} aria-label="Show every payment recorded in the app" sx={{ ...amountLinkSx, fontWeight: 700 }}>
+                    {rupees(app)}
+                  </Link>
+                ) : rupees(app)}
+              </TableCell>
               <TableCell sx={numCell}>{rupees(entered)}</TableCell>
               <TableCell sx={{ ...numCell, color: "success.main" }}>{rupees(total)}</TableCell>
             </TableRow>
@@ -288,7 +336,7 @@ function IncomeSources({ rows, total, onPick }: { rows: IncomeSource[]; total: n
         In the app = member fees (by the member&apos;s sport and champion type), bookings and tournament entries recorded in the app. Entered here = money-in entries added on this page.
       </Typography>
       <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.5 }} data-testid="where-to-edit">
-        To change a figure: tap an amount under &quot;Entered here&quot; to open those entries. What is in the app is changed where it was recorded — member fees on the <Link href="/admin/fees">Fee board</Link>, bookings in <Link href="/admin/manage">Bookings</Link>, tournament entries in <Link href="/admin/tournaments">Tournaments</Link>.
+        Tap an amount to see what is behind it: under &quot;In the app&quot; the members and bookings that make it up, each with a link to where it was recorded (member fees on the <Link href="/admin/fees">Fee board</Link>, bookings in <Link href="/admin/manage">Bookings</Link>, tournament entries in <Link href="/admin/tournaments">Tournaments</Link>); under &quot;Entered here&quot; the entries, to change them.
       </Typography>
     </Paper>
   );
@@ -297,13 +345,21 @@ function IncomeSources({ rows, total, onPick }: { rows: IncomeSource[]; total: n
 // Who received the money in: fees taken at the desk plus money-in entries, per person.
 // Every rupee of money in against the person who took it: member fees, paid bookings and the
 // entries typed here. The last line is the same figure as "Money in", so the page tallies.
-function IncomeReceivers({ rows, tournaments, unrecorded, onPick, onResolve }: {
+function IncomeReceivers({ rows, tournaments, unrecorded, onPick, onResolve, onOpen }: {
   rows: IncomeReceiver[];
   tournaments: number; // tournament entries have no receiver
   unrecorded: UnrecordedItem[];
   onPick: (name: string) => void;
   onResolve: () => void;
+  onOpen: (f: Partial<ItemFilter>) => void;
 }) {
+  // an amount that opens the fees or bookings behind it
+  const behind = (amount: number, f: Partial<ItemFilter>, label: string, bold = false) =>
+    amount ? (
+      <Link component="button" type="button" underline="always" color={bold ? "inherit" : "primary"} onClick={() => onOpen(f)} aria-label={label} sx={{ ...amountLinkSx, ...(bold && { fontWeight: 700 }) }}>
+        {rupees(amount)}
+      </Link>
+    ) : "–";
   const sum = (key: "fees" | "bookings" | "entered" | "total") => rows.reduce((s, r) => s + r[key], 0);
   const unrecordedTotal = unrecorded.reduce((s, u) => s + u.amount, 0);
   return (
@@ -335,8 +391,8 @@ function IncomeReceivers({ rows, tournaments, unrecorded, onPick, onResolve }: {
                     </Link>
                   )}
                 </TableCell>
-                <TableCell sx={{ ...numCell, color: r.fees ? "text.primary" : "text.disabled" }}>{dashOr(r.fees)}</TableCell>
-                <TableCell sx={{ ...numCell, color: r.bookings ? "text.primary" : "text.disabled" }}>{dashOr(r.bookings)}</TableCell>
+                <TableCell sx={{ ...numCell, color: r.fees ? "text.primary" : "text.disabled" }} data-testid="receiver-fees">{behind(r.fees, { what: "kind:fee", receiver: r.name }, `Show the member fees received by ${r.name}`)}</TableCell>
+                <TableCell sx={{ ...numCell, color: r.bookings ? "text.primary" : "text.disabled" }} data-testid="receiver-bookings">{behind(r.bookings, { what: "kind:booking", receiver: r.name }, `Show the bookings received by ${r.name}`)}</TableCell>
                 <TableCell sx={{ ...numCell, color: r.entered ? "text.primary" : "text.disabled" }}>
                   {r.entered ? (
                     <Link component="button" type="button" underline="always" onClick={() => onPick(r.name)} aria-label={`Show and edit the money-in entries received by ${r.name}`} sx={amountLinkSx}>
@@ -350,13 +406,13 @@ function IncomeReceivers({ rows, tournaments, unrecorded, onPick, onResolve }: {
             {tournaments > 0 && (
               <TableRow>
                 <TableCell colSpan={4}>Tournament entries (no person)</TableCell>
-                <TableCell sx={{ ...numCell, fontWeight: 600 }}>{rupees(tournaments)}</TableCell>
+                <TableCell sx={{ ...numCell, fontWeight: 600 }}>{behind(tournaments, { what: "kind:tournament" }, "Show the tournament entries")}</TableCell>
               </TableRow>
             )}
             <TableRow data-testid="receivers-total" sx={{ "& td": { borderBottom: 0, fontWeight: 700 } }}>
               <TableCell>Money in</TableCell>
-              <TableCell sx={numCell}>{dashOr(sum("fees"))}</TableCell>
-              <TableCell sx={numCell}>{dashOr(sum("bookings"))}</TableCell>
+              <TableCell sx={numCell}>{behind(sum("fees"), { what: "kind:fee" }, "Show every member fee", true)}</TableCell>
+              <TableCell sx={numCell}>{behind(sum("bookings"), { what: "kind:booking" }, "Show every paid booking", true)}</TableCell>
               <TableCell sx={numCell}>{dashOr(sum("entered"))}</TableCell>
               <TableCell sx={numCell}>{rupees(sum("total") + tournaments)}</TableCell>
             </TableRow>
@@ -370,6 +426,190 @@ function IncomeReceivers({ rows, tournaments, unrecorded, onPick, onResolve }: {
           : "A fee or a booking goes to whoever took the money, on the day it came in."}
       </Typography>
     </Paper>
+  );
+}
+
+// Member fees by the month they were for. A fee paid late — last month's fee paid this month —
+// is counted in the month the money came in, like every other rupee; this shows that part by
+// itself, and what was paid ahead.
+function FeeTimingCard({ timing, monthName, onOpen }: { timing: FeeTimingTotals; monthName?: string; onOpen: (f: Partial<ItemFilter>) => void }) {
+  const total = timing.current.total + timing.earlier.total + timing.later.total;
+  const tiles: { key: FeeTiming; label: string; sub: string; color: string }[] = [
+    { key: "current", label: monthName ? `Fees for ${monthName}` : "For the month they were paid in", sub: "paid in its own month", color: "text.primary" },
+    { key: "earlier", label: monthName ? "Earlier months' fees, paid late" : "For an earlier month, paid late", sub: monthName ? `received in ${monthName}` : "received on these dates", color: timing.earlier.total ? "warning.dark" : "text.disabled" },
+    { key: "later", label: monthName ? "Later months' fees, paid ahead" : "For a later month, paid ahead", sub: "paid before the month began", color: timing.later.total ? "text.primary" : "text.disabled" },
+  ];
+  return (
+    <Paper variant="outlined" sx={{ p: { xs: 1.5, sm: 2 } }} data-testid="fee-timing">
+      <Stack direction="row" justifyContent="space-between" alignItems="baseline" sx={{ mb: 1 }}>
+        <Typography variant="subtitle2">Member fees, by the month they were for</Typography>
+        <Typography variant="body2" fontWeight={700}>{rupees(total)}</Typography>
+      </Stack>
+      <Grid container spacing={1}>
+        {tiles.map((t) => {
+          const v = timing[t.key];
+          return (
+            <Grid item xs={12} sm={4} key={t.key}>
+              <Box
+                component="button"
+                type="button"
+                disabled={!v.count}
+                onClick={() => onOpen({ what: "kind:fee", paidFor: t.key })}
+                aria-label={`${t.label}: ${rupees(v.total)} in ${v.count} payment${v.count === 1 ? "" : "s"}. Show them`}
+                data-testid={`fee-timing-${t.key}`}
+                sx={{
+                  display: "block", width: "100%", textAlign: "left", font: "inherit", color: "inherit", bgcolor: "background.paper",
+                  border: 1, borderColor: t.key === "earlier" && v.total ? "warning.main" : "divider", borderRadius: 1, px: 1.25, py: 1,
+                  cursor: v.count ? "pointer" : "default", "&:hover": v.count ? { bgcolor: "action.hover" } : undefined,
+                }}
+              >
+                <Typography variant="caption" color="text.secondary" component="div">{t.label}</Typography>
+                <Typography sx={{ fontWeight: 800, fontSize: "1.15rem", color: t.color, lineHeight: 1.3 }}>{rupees(v.total)}</Typography>
+                <Typography variant="caption" color="text.secondary" component="div">
+                  {v.count ? `${v.count} payment${v.count === 1 ? "" : "s"} · ${t.sub}` : "none"}
+                </Typography>
+              </Box>
+            </Grid>
+          );
+        })}
+      </Grid>
+      <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>
+        All of it is counted on the day the money came in. A fee is &quot;paid late&quot; when its period began in a month before the one it was paid in. Tap a figure to see the members.
+      </Typography>
+    </Paper>
+  );
+}
+
+const FEE_FOR: Record<FeeTiming, string> = { current: "For the month it was paid in", earlier: "For an earlier month (paid late)", later: "For a later month (paid ahead)" };
+const KIND_WORD: Record<IncomeItem["kind"], string> = { fee: "Member fee", booking: "Booking", tournament: "Tournament entry" };
+// Where a payment was recorded, and can be changed
+const recordedAt = (i: IncomeItem) =>
+  i.kind === "fee"
+    ? { href: `/admin/fees?q=${encodeURIComponent(i.find || "")}`, label: "Fee board" }
+    : i.kind === "booking"
+      ? { href: `/admin/manage?bookingDate=${encodeURIComponent(i.find || "")}`, label: "Bookings" }
+      : { href: `/admin/tournaments?tab=registrations&q=${encodeURIComponent(i.find || "")}`, label: "Tournaments" };
+const shortDay = (ymdText: string) => new Date(`${ymdText}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+
+// The fees, bookings and tournament entries behind a figure of the tallies: every one named, with
+// who received it and a link to where it was recorded. The filters start on the figure that was
+// tapped and can be changed to look at any other category, person or late fees.
+function ItemsDialog({ items, start, period, fullScreen, onClose }: {
+  items: IncomeItem[];
+  start: ItemFilter;
+  period: string;
+  fullScreen: boolean;
+  onClose: () => void;
+}) {
+  const [f, setF] = useState<ItemFilter>(start);
+  const [q, setQ] = useState("");
+  const categories = useMemo(() => {
+    const names = Array.from(new Set(items.map((i) => i.category)));
+    return (["membership", "booking", "other"] as IncomeKind[]).map((k) => ({ kind: k, names: names.filter((n) => incomeKind(n) === k).sort((a, b) => a.localeCompare(b)) }));
+  }, [items]);
+  const receivers = useMemo(() => {
+    const names = Array.from(new Set(items.filter((i) => i.kind !== "tournament").map((i) => i.receivedBy || NOT_RECORDED)));
+    return names.sort((a, b) => Number(a === NOT_RECORDED) - Number(b === NOT_RECORDED) || a.localeCompare(b));
+  }, [items]);
+  const shown = useMemo(() => {
+    const text = q.trim().toLowerCase();
+    return items.filter((i) => matchesItem(i, f) && (!text || [i.title, i.detail, i.category, i.receivedBy].some((v) => (v || "").toLowerCase().includes(text))));
+  }, [items, f, q]);
+  const total = shown.reduce((s, i) => s + i.amount, 0);
+  const narrowed = f.what !== ALL || f.receiver !== ALL || f.paidFor !== ALL || Boolean(q.trim());
+
+  const download = () => {
+    const header = ["Money in on", "Type", "Who / what", "Detail", "Category", "Received by", "Fee was for", "Amount"];
+    const rows = shown.map((i) => [i.date, KIND_WORD[i.kind], i.title, i.detail, i.category, i.kind === "tournament" ? "" : i.receivedBy || NOT_RECORDED, i.kind === "fee" ? FEE_FOR[i.paidFor || "current"] : "", String(i.amount)]);
+    const csv = [header, ...rows].map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "money-in-payments.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <Dialog open onClose={onClose} fullWidth maxWidth="sm" fullScreen={fullScreen} data-testid="items-dialog">
+      <DialogTitle sx={{ pb: 0.5 }}>
+        Payments recorded in the app
+        <Typography variant="body2" color="text.secondary">{period} · member fees, bookings and tournament entries</Typography>
+      </DialogTitle>
+      <DialogContent>
+        <Grid container spacing={1} sx={{ mt: 0, mb: 1 }}>
+          <Grid item xs={12} sm={5}>
+            <TextField select fullWidth size="small" label="Category" value={f.what} onChange={(e) => setF((v) => ({ ...v, what: e.target.value }))} inputProps={{ "aria-label": "Category" }}>
+              <MenuItem value={ALL}>All payments</MenuItem>
+              {categories.flatMap((g) =>
+                g.names.length === 0
+                  ? []
+                  : [
+                      ...(g.kind === "other" ? [] : [<MenuItem key={`kind:${g.kind}`} value={g.kind === "membership" ? "kind:fee" : "kind:booking"} sx={{ fontWeight: 700 }}>{g.kind === "membership" ? "All member fees" : "All bookings"}</MenuItem>]),
+                      ...g.names.map((n) => <MenuItem key={n} value={`cat:${n}`} sx={{ pl: g.kind === "other" ? 2 : 4 }}>{n}</MenuItem>),
+                    ]
+              )}
+            </TextField>
+          </Grid>
+          <Grid item xs={6} sm={3}>
+            <TextField select fullWidth size="small" label="Received by" value={f.receiver} onChange={(e) => setF((v) => ({ ...v, receiver: e.target.value }))} inputProps={{ "aria-label": "Received by" }}>
+              <MenuItem value={ALL}>Anyone</MenuItem>
+              {receivers.map((n) => <MenuItem key={n} value={n}>{n}</MenuItem>)}
+            </TextField>
+          </Grid>
+          <Grid item xs={6} sm={4}>
+            <TextField select fullWidth size="small" label="Fee was for" value={f.paidFor} onChange={(e) => setF((v) => ({ ...v, paidFor: e.target.value as ItemFilter["paidFor"] }))} inputProps={{ "aria-label": "Fee was for" }}>
+              <MenuItem value={ALL}>Any month</MenuItem>
+              <MenuItem value="current">Its own month</MenuItem>
+              <MenuItem value="earlier">Earlier month (late)</MenuItem>
+              <MenuItem value="later">Later month (ahead)</MenuItem>
+            </TextField>
+          </Grid>
+          <Grid item xs={12}>
+            <TextField fullWidth size="small" placeholder="Search a name, ChampID or sport" value={q} onChange={(e) => setQ(e.target.value)} inputProps={{ "aria-label": "Search these payments" }} InputProps={{ startAdornment: <InputAdornment position="start"><Search fontSize="small" /></InputAdornment> }} />
+          </Grid>
+        </Grid>
+        <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
+          <Typography variant="body2" fontWeight={700} data-testid="items-total">
+            {shown.length} payment{shown.length === 1 ? "" : "s"} · {rupees(total)}
+          </Typography>
+          {narrowed && <Button size="small" onClick={() => { setF(itemFilter()); setQ(""); }}>Show all</Button>}
+        </Stack>
+        {shown.length === 0 ? (
+          <Typography color="text.secondary" textAlign="center" sx={{ py: 4 }}>No payment matches.</Typography>
+        ) : (
+          <Stack divider={<Divider flexItem />} spacing={1}>
+            {shown.map((i) => {
+              const where = recordedAt(i);
+              return (
+                <Box key={`${i.kind}-${i.id}`} data-testid="items-row">
+                  <Stack direction="row" justifyContent="space-between" spacing={1}>
+                    <Typography variant="body2" fontWeight={700} sx={{ minWidth: 0, overflowWrap: "anywhere" }}>{i.title}</Typography>
+                    <Typography variant="body2" fontWeight={700} color="success.main" sx={{ whiteSpace: "nowrap" }}>{rupees(i.amount)}</Typography>
+                  </Stack>
+                  <Typography variant="caption" color="text.secondary" component="div">{i.detail}</Typography>
+                  <Stack direction="row" alignItems="center" sx={{ flexWrap: "wrap", columnGap: 1, rowGap: 0.25 }}>
+                    <Typography variant="caption" color="text.secondary">
+                      {i.category} · money in on {shortDay(i.date)}{i.kind !== "tournament" && ` · received by ${i.receivedBy || NOT_RECORDED}`}
+                    </Typography>
+                    {i.kind === "fee" && i.paidFor === "earlier" && <Chip label="Paid late" size="small" color="warning" variant="outlined" sx={{ height: 18, fontSize: 11 }} />}
+                    {i.kind === "fee" && i.paidFor === "later" && <Chip label="Paid ahead" size="small" variant="outlined" sx={{ height: 18, fontSize: 11 }} />}
+                    <Link href={where.href} target="_blank" rel="noopener" underline="always" sx={{ fontSize: 12, fontWeight: 600, display: "inline-flex", alignItems: "center", gap: 0.25, ml: "auto" }} aria-label={`Open ${i.title} in ${where.label}`}>
+                      {where.label} <OpenInNew sx={{ fontSize: 13 }} />
+                    </Link>
+                  </Stack>
+                </Box>
+              );
+            })}
+          </Stack>
+        )}
+      </DialogContent>
+      <DialogActions sx={{ px: 3, pb: 2 }}>
+        <Button onClick={download} disabled={shown.length === 0} startIcon={<Download />}>CSV</Button>
+        <Box sx={{ flex: 1 }} />
+        <Button variant="contained" onClick={onClose}>Close</Button>
+      </DialogActions>
+    </Dialog>
   );
 }
 
@@ -543,6 +783,9 @@ export default function MoneyPage() {
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<Partial<Entry> | null>(null);
   const [resolving, setResolving] = useState(false); // the "Who received it?" dialog
+  // The fees, bookings and tournament entries behind a tapped figure
+  const [behind, setBehind] = useState<ItemFilter | null>(null);
+  const openBehind = (f: Partial<ItemFilter>) => setBehind(itemFilter(f));
   // The entries list: all, only money in or only expenses — or the entries behind one tally line
   const [show, setShow] = useState<"all" | EntryType>("all");
   const [pick, setPick] = useState<EntryPick | null>(null);
@@ -558,7 +801,12 @@ export default function MoneyPage() {
     setPick(null);
   }, [month, view, from, to]);
 
+  // Only the latest request may fill the page: when the month changes while a report is still
+  // on its way (a link with ?month=, quick taps on the arrows), the older answer is dropped —
+  // otherwise one month's figures could land under another month's name.
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setLoading(true);
     setError("");
     try {
@@ -567,6 +815,7 @@ export default function MoneyPage() {
         view === "year" ? `/api/admin/expenses?year=${year}` : view === "dates" ? `/api/admin/expenses?from=${from}&to=${to}` : `/api/admin/expenses?month=${month}`
       );
       const data = await res.json();
+      if (seq !== loadSeq.current) return;
       if (!data.success) throw new Error(data.error);
       if (view === "year") {
         setYearReport(data);
@@ -575,9 +824,9 @@ export default function MoneyPage() {
         setSummary(data.summary);
       }
     } catch (e: any) {
-      setError(e.message || "Failed to load");
+      if (seq === loadSeq.current) setError(e.message || "Failed to load");
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }, [month, year, view, from, to, rangeOk]);
 
@@ -755,10 +1004,16 @@ export default function MoneyPage() {
                 unrecorded={summary.income.unrecorded || []}
                 onPick={(name) => showEntries({ type: "income", by: "person", name })}
                 onResolve={() => setResolving(true)}
+                onOpen={openBehind}
               />
             </Grid>
+            {summary.income.fees > 0 && summary.income.feeTiming && (
+              <Grid item xs={12}>
+                <FeeTimingCard timing={summary.income.feeTiming} monthName={view === "month" ? monthLabel(month) : undefined} onOpen={openBehind} />
+              </Grid>
+            )}
             <Grid item xs={12}>
-              <IncomeSources rows={summary.income.sources} total={summary.income.total} onPick={(name) => showEntries({ type: "income", by: "category", name })} />
+              <IncomeSources rows={summary.income.sources} total={summary.income.total} onPick={(name) => showEntries({ type: "income", by: "category", name })} onOpen={openBehind} />
             </Grid>
             <Grid item xs={12} sm={4}>
               <BreakdownBars title="Spent by category" rows={summary.byCategory} total={summary.total} onPick={(name) => showEntries({ type: "expense", by: "category", name })} />
@@ -887,6 +1142,15 @@ export default function MoneyPage() {
             setEditing(null);
             load();
           }}
+        />
+      )}
+      {behind && summary && (
+        <ItemsDialog
+          items={summary.income.items || []}
+          start={behind}
+          period={view === "dates" ? rangeLabel(from, to) : monthLabel(month)}
+          fullScreen={fullScreen}
+          onClose={() => setBehind(null)}
         />
       )}
       {resolving && summary && (

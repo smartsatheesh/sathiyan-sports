@@ -170,6 +170,40 @@ export interface UnrecordedItem {
   date: string; // "YYYY-MM-DD" (IST) the money came in
 }
 
+/**
+ * One payment the app counted as money in — a member's fee, a paid booking or a tournament
+ * entry: what stands behind every "In the app" figure of the Money page, so a figure can be
+ * opened and followed back to where it was recorded.
+ */
+export interface IncomeItem {
+  kind: "fee" | "booking" | "tournament";
+  id: string;
+  title: string; // "Vihana · S26086" / "Cricket booking · Viswa" / "Arjun / Kumar · Winter Cup"
+  detail: string; // "Fee for 1 Nov – 30 Nov 2026 · UPI" / "Played 12 Dec 2026, 8:00 PM – 10:00 PM"
+  amount: number;
+  date: string; // "YYYY-MM-DD" (IST) the money came in
+  category: string; // the "Money in by source" line it is counted under
+  receivedBy: string; // who took the money; "" = nobody named (a tournament entry never has a person)
+  /**
+   * Fees only: the month the paid period began in against the month the money came in —
+   * "earlier" = a fee for a previous month paid late, "later" = paid ahead.
+   */
+  paidFor?: FeeTiming;
+  /** What finds it where it was recorded: the ChampID on the fee board, the play date in Bookings */
+  find?: string;
+}
+
+export type FeeTiming = "current" | "earlier" | "later";
+export type FeeTimingTotals = Record<FeeTiming, { total: number; count: number }>;
+
+/** A fee is late when its period began in a month before the one the money came in; ahead when it begins in a later one. */
+export function feeTiming(periodStart: Date | string | null | undefined, paidOn: Date | string | null | undefined): FeeTiming {
+  if (!periodStart || !paidOn) return "current";
+  const period = monthOf(new Date(periodStart));
+  const paid = monthOf(new Date(paidOn));
+  return period < paid ? "earlier" : period > paid ? "later" : "current";
+}
+
 const KIND_ORDER: Record<IncomeKind, number> = { membership: 0, booking: 1, other: 2 };
 
 const dayText = (d: Date | string | null | undefined, year = true) =>
@@ -188,9 +222,16 @@ function slotSpan(slots: string[]): string {
  * Money in for [start, end) by source and by receiver. Fees take the member's registration
  * ("<Preferred Sport> · <Champion Type>"), bookings their /bookslot sport, so the rows carry the
  * same names as the money-in categories. Fees, bookings and entries all go to whoever received
- * them; tournament entries have no receiver.
+ * them; tournament entries have no receiver. Every figure is added up from `items` — one row per
+ * fee, booking and tournament entry — so the list behind a figure always adds up to it.
  */
-async function incomeBreakdown(start: Date, end: Date, incomeEntries: any[]): Promise<{ sources: IncomeSource[]; byReceiver: IncomeReceiver[]; unrecorded: UnrecordedItem[] }> {
+async function incomeBreakdown(start: Date, end: Date, incomeEntries: any[]): Promise<{
+  sources: IncomeSource[];
+  byReceiver: IncomeReceiver[];
+  unrecorded: UnrecordedItem[];
+  items: IncomeItem[];
+  feeTiming: FeeTimingTotals;
+}> {
   const [fees, bookings, tournaments] = await Promise.all([
     (Subscription.aggregate as any)([
       { $match: { paymentStatus: "Paid", lastPaymentDate: { $gte: start, $lt: end } } },
@@ -204,12 +245,61 @@ async function incomeBreakdown(start: Date, end: Date, incomeEntries: any[]): Pr
     ]),
     (Player.aggregate as any)([
       { $match: { ...PAID_PLAYER, registeredAt: { $gte: start, $lt: end } } },
-      { $group: { _id: null, total: { $sum: "$registrationFee" } } },
+      { $lookup: { from: "tournaments", localField: "tournamentId", foreignField: "_id", as: "tournament" } },
+      { $project: { name: 1, partnerName: 1, partner: 1, teamName: 1, category: 1, registrationFee: 1, registeredAt: 1, "tournament.name": 1 } },
     ]),
   ]);
 
+  const items: IncomeItem[] = [];
+  for (const f of fees) {
+    if (!(f.amount > 0)) continue; // a ₹0 payment (a free month, a leftover record) is no money
+    const champId = f.member?.champId || f.champId || "";
+    const name = String(f.member?.name || f.userName || "Member").trim();
+    items.push({
+      kind: "fee",
+      id: String(f._id),
+      title: [name, champId].filter(Boolean).join(" · "),
+      detail: [`Fee for ${dayText(f.startDate, false)} – ${dayText(f.endDate)}`, f.paymentMethod].filter(Boolean).join(" · "),
+      amount: f.amount,
+      date: toISTDateString(f.lastPaymentDate),
+      category: memberCategory(f.member?.preferredSport || f.preferredSport, f.member?.champType),
+      receivedBy: f.receivedBy || "",
+      paidFor: feeTiming(f.startDate, f.lastPaymentDate),
+      find: champId || name,
+    });
+  }
+  for (const b of bookings) {
+    if (!(b.totalAmount > 0)) continue;
+    const time = [slotSpan(b.timeSlots || []), slotSpan(b.nextDayTimeSlots || [])].filter(Boolean).join(" and ");
+    items.push({
+      kind: "booking",
+      id: String(b._id),
+      title: [bookingCategory(b.sport) + (b.court ? ` (${b.court})` : ""), String(b.customerName || "").trim()].filter(Boolean).join(" · "),
+      detail: `Played ${dayText(b.date)}${time ? `, ${time}` : ""}`,
+      amount: b.totalAmount,
+      date: toISTDateString(b.moneyDate),
+      category: bookingCategory(b.sport),
+      receivedBy: b.receivedBy || "",
+      find: b.date ? toISTDateString(b.date) : "",
+    });
+  }
+  for (const t of tournaments) {
+    const who = [String(t.teamName || t.name || "Entry").trim(), String(t.partnerName || t.partner || "").trim()].filter(Boolean).join(" / ");
+    items.push({
+      kind: "tournament",
+      id: String(t._id),
+      title: [who, t.tournament?.[0]?.name].filter(Boolean).join(" · "),
+      detail: ["Tournament entry fee", t.category].filter(Boolean).join(" · "),
+      amount: t.registrationFee,
+      date: toISTDateString(t.registeredAt),
+      category: TOURNAMENT_CATEGORY,
+      receivedBy: "",
+      find: String(t.name || "").trim(),
+    });
+  }
+  items.sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title));
+
   const rows = new Map<string, IncomeSource>();
-  // a ₹0 payment (a free month, a leftover record) adds no line of its own
   const add = (name: string, key: "app" | "entered", amount: number) => {
     if (!amount) return;
     const r = rows.get(name) || { name, kind: incomeKind(name), app: 0, entered: 0, total: 0 };
@@ -225,38 +315,17 @@ async function incomeBreakdown(start: Date, end: Date, incomeEntries: any[]): Pr
     r.total = r.fees + r.bookings + r.entered;
     people.set(name, r);
   };
-  const unrecorded: UnrecordedItem[] = [];
+  const timing: FeeTimingTotals = { current: { total: 0, count: 0 }, earlier: { total: 0, count: 0 }, later: { total: 0, count: 0 } };
 
-  for (const f of fees) {
-    add(memberCategory(f.member?.preferredSport || f.preferredSport, f.member?.champType), "app", f.amount);
-    receive(f.receivedBy || NOT_RECORDED, "fees", f.amount);
-    if (!f.receivedBy && f.amount > 0) {
-      unrecorded.push({
-        kind: "fee",
-        id: String(f._id),
-        title: [String(f.member?.name || f.userName || "Member").trim(), f.member?.champId || f.champId].filter(Boolean).join(" · "),
-        detail: [`Fee for ${dayText(f.startDate, false)} – ${dayText(f.endDate)}`, f.paymentMethod].filter(Boolean).join(" · "),
-        amount: f.amount,
-        date: toISTDateString(f.lastPaymentDate),
-      });
+  for (const item of items) {
+    add(item.category, "app", item.amount);
+    if (item.kind === "tournament") continue; // no person
+    receive(item.receivedBy || NOT_RECORDED, item.kind === "fee" ? "fees" : "bookings", item.amount);
+    if (item.kind === "fee") {
+      timing[item.paidFor || "current"].total += item.amount;
+      timing[item.paidFor || "current"].count++;
     }
   }
-  for (const b of bookings) {
-    add(bookingCategory(b.sport), "app", b.totalAmount);
-    receive(b.receivedBy || NOT_RECORDED, "bookings", b.totalAmount);
-    if (!b.receivedBy && b.totalAmount > 0) {
-      const time = [slotSpan(b.timeSlots || []), slotSpan(b.nextDayTimeSlots || [])].filter(Boolean).join(" and ");
-      unrecorded.push({
-        kind: "booking",
-        id: String(b._id),
-        title: [bookingCategory(b.sport) + (b.court ? ` (${b.court})` : ""), String(b.customerName || "").trim()].filter(Boolean).join(" · "),
-        detail: `Played ${dayText(b.date)}${time ? `, ${time}` : ""}`,
-        amount: b.totalAmount,
-        date: toISTDateString(b.moneyDate),
-      });
-    }
-  }
-  for (const t of tournaments) add(TOURNAMENT_CATEGORY, "app", t.total);
   for (const e of incomeEntries) {
     add(LEGACY_INCOME_CATEGORIES[e.category] || e.category || "Other income", "entered", e.amount);
     receive(e.paidBy || NOT_RECORDED, "entered", e.amount);
@@ -264,7 +333,11 @@ async function incomeBreakdown(start: Date, end: Date, incomeEntries: any[]): Pr
   return {
     sources: [...rows.values()].sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || b.total - a.total || a.name.localeCompare(b.name)),
     byReceiver: [...people.values()].sort((a, b) => b.total - a.total),
-    unrecorded: unrecorded.sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title)),
+    unrecorded: items
+      .filter((i) => i.kind !== "tournament" && !i.receivedBy)
+      .map((i) => ({ kind: i.kind as "fee" | "booking", id: i.id, title: i.title, detail: i.detail, amount: i.amount, date: i.date })),
+    items,
+    feeTiming: timing,
   };
 }
 
@@ -307,7 +380,7 @@ async function reportFor(start: Date, end: Date) {
   const t = sumTotals(months);
   const expenses = entries.filter((e: any) => e.type !== "income");
   const incomeEntries = entries.filter((e: any) => e.type === "income");
-  const { sources, byReceiver, unrecorded } = await incomeBreakdown(start, end, incomeEntries);
+  const { sources, byReceiver, unrecorded, items, feeTiming: timing } = await incomeBreakdown(start, end, incomeEntries);
   return {
     expenses,
     incomeEntries,
@@ -326,6 +399,10 @@ async function reportFor(start: Date, end: Date) {
         sources,
         byReceiver,
         unrecorded,
+        // every fee, booking and tournament entry behind the "In the app" figures
+        items,
+        // member fees by the month they were for: this one, an earlier one (paid late), a later one
+        feeTiming: timing,
         total: incomeOf(t),
       },
       net: netOf(t),
