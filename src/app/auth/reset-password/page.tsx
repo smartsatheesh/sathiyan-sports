@@ -15,6 +15,13 @@ import {
 } from "@mui/material";
 import { Lock, Visibility, VisibilityOff, CheckCircle } from "@mui/icons-material";
 import Link from "next/link";
+import { PASSWORD_HINT, passwordError } from "@/app/lib/password";
+
+// What became of the link in the address: still being looked up, good, not good (unknown, used or
+// older than a day), or not looked up because of too many tries or no connection. Only "invalid"
+// is an invalid link — a password the server refuses is shown on the form, which stays.
+type LinkState = "checking" | "ok" | "invalid" | "busy" | "offline";
+const BUSY = "Too many tries in a short time. Please wait a few minutes and try again.";
 
 export default function ResetPasswordPage() {
   const router = useRouter();
@@ -28,21 +35,21 @@ export default function ResetPasswordPage() {
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [validatingToken, setValidatingToken] = useState(true);
-  const [tokenValid, setTokenValid] = useState(false);
+  const [link, setLink] = useState<LinkState>("checking");
 
-  // Validate token on component mount
+  // Look the link up when the page opens
   useEffect(() => {
     if (!token) {
-      setError("Invalid reset link");
-      setValidatingToken(false);
+      setLink("invalid");
       return;
     }
 
     validateToken();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
   const validateToken = async () => {
+    setLink("checking");
     try {
       const response = await fetch("/api/auth/validate-reset-token", {
         method: "POST",
@@ -51,39 +58,32 @@ export default function ResetPasswordPage() {
         },
         body: JSON.stringify({ token }),
       });
-
-      const data = await response.json();
-
-      if (response.ok) {
-        setTokenValid(true);
-      } else {
-        setError(data.message || "Invalid or expired reset link");
-      }
+      if (response.ok) setLink("ok");
+      else if (response.status === 429) setLink("busy");
+      else if (response.status >= 500) setLink("offline");
+      else setLink("invalid");
     } catch (err) {
-      setError("Failed to validate reset link");
-    } finally {
-      setValidatingToken(false);
+      setLink("offline");
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setLoading(true);
     setError(null);
 
-    // Validate passwords
-    if (password.length < 6) {
-      setError("Password must be at least 6 characters long");
-      setLoading(false);
+    // The same rule the server applies (lib/password.ts)
+    const problem = passwordError(password);
+    if (problem) {
+      setError(problem);
       return;
     }
 
     if (password !== confirmPassword) {
       setError("Passwords don't match");
-      setLoading(false);
       return;
     }
 
+    setLoading(true);
     try {
       const response = await fetch("/api/auth/reset-password", {
         method: "POST",
@@ -93,7 +93,7 @@ export default function ResetPasswordPage() {
         body: JSON.stringify({ token, password }),
       });
 
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
 
       if (response.ok) {
         setSuccess(true);
@@ -101,17 +101,23 @@ export default function ResetPasswordPage() {
         setTimeout(() => {
           router.push("/auth/login");
         }, 3000);
+      } else if (data.code === "invalid_link") {
+        // the link was used or ran out while the form was open
+        setLink("invalid");
+      } else if (response.status === 429) {
+        setError(BUSY);
       } else {
-        setError(data.message || "Failed to reset password");
+        // anything else is about what was typed: say it here and keep the form
+        setError(data.message || "Could not reset the password. Please try again.");
       }
     } catch (err) {
-      setError("Something went wrong. Please try again.");
+      setError("Something went wrong. Please check your connection and try again.");
     } finally {
       setLoading(false);
     }
   };
 
-  if (validatingToken) {
+  if (link === "checking") {
     return (
       <Container maxWidth="sm" sx={{ mt: 8 }}>
         <Paper elevation={3} sx={{ p: 4, textAlign: 'center' }}>
@@ -124,16 +130,38 @@ export default function ResetPasswordPage() {
     );
   }
 
-  if (!tokenValid || error) {
+  // The link could not be looked up just now: it may be perfectly good, so offer to try again
+  if (link === "busy" || link === "offline") {
     return (
       <Container maxWidth="sm" sx={{ mt: 8 }}>
-        <Paper elevation={3} sx={{ p: 4, textAlign: 'center' }}>
+        <Paper elevation={3} sx={{ p: 4, textAlign: 'center' }} data-testid="reset-wait">
+          <Lock sx={{ fontSize: 64, color: 'warning.main', mb: 2 }} />
+          <Typography variant="h5" gutterBottom>
+            {link === "busy" ? "Please wait a few minutes" : "Could not check the link"}
+          </Typography>
+          <Typography variant="body1" color="text.secondary" sx={{ mb: 3 }}>
+            {link === "busy"
+              ? "This link was opened too many times in a short while. It is still good: wait a few minutes, then try again."
+              : "The link could not be checked. Please check your connection and try again."}
+          </Typography>
+          <Button variant="contained" onClick={validateToken}>
+            Try again
+          </Button>
+        </Paper>
+      </Container>
+    );
+  }
+
+  if (link === "invalid") {
+    return (
+      <Container maxWidth="sm" sx={{ mt: 8 }}>
+        <Paper elevation={3} sx={{ p: 4, textAlign: 'center' }} data-testid="reset-invalid">
           <Lock sx={{ fontSize: 64, color: 'error.main', mb: 2 }} />
           <Typography variant="h5" gutterBottom>
             Invalid Reset Link
           </Typography>
           <Typography variant="body1" color="text.secondary" sx={{ mb: 3 }}>
-            {error || "This password reset link is invalid or has expired."}
+            This password reset link is invalid, was already used or has expired (a link works once, for 24 hours).
           </Typography>
           <Button
             component={Link}
@@ -180,7 +208,7 @@ export default function ResetPasswordPage() {
         </Box>
 
         {error && (
-          <Alert severity="error" sx={{ mb: 3 }}>
+          <Alert severity="error" sx={{ mb: 3 }} data-testid="reset-error">
             {error}
           </Alert>
         )}
@@ -208,7 +236,8 @@ export default function ResetPasswordPage() {
                 </InputAdornment>
               ),
             }}
-            helperText="Password must be at least 6 characters long"
+            helperText={PASSWORD_HINT}
+            inputProps={{ "aria-label": "New Password", autoComplete: "new-password" }}
           />
 
           <TextField
@@ -233,6 +262,7 @@ export default function ResetPasswordPage() {
                 </InputAdornment>
               ),
             }}
+            inputProps={{ "aria-label": "Confirm New Password", autoComplete: "new-password" }}
             error={confirmPassword !== "" && password !== confirmPassword}
             helperText={
               confirmPassword !== "" && password !== confirmPassword

@@ -3,6 +3,7 @@ import { connectToMongoose } from "@/app/server/mongodb";
 import User from "@/app/models/User";
 import { hashResetToken } from "@/app/lib/resetToken.server";
 import bcrypt from "bcryptjs";
+import { passwordError } from "@/app/lib/password";
 
 export async function POST(request: NextRequest) {
   try {
@@ -19,26 +20,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (finalPassword.length < 8) {
-      return NextResponse.json(
-        { success: false, message: "Password must be at least 8 characters long" },
-        { status: 400 }
-      );
-    }
-
-    // Additional password strength validation
-    const hasUpperCase = /[A-Z]/.test(finalPassword);
-    const hasLowerCase = /[a-z]/.test(finalPassword);
-    const hasNumbers = /\d/.test(finalPassword);
-    
-    if (!hasUpperCase || !hasLowerCase || !hasNumbers) {
-      return NextResponse.json(
-        { 
-          success: false, 
-          message: "Password must contain at least one uppercase letter, one lowercase letter, and one number" 
-        },
-        { status: 400 }
-      );
+    // The same rule as registration and "change password" (lib/password.ts), which is also what
+    // the reset page says and checks before sending
+    const problem = passwordError(finalPassword);
+    if (problem) {
+      return NextResponse.json({ success: false, message: problem }, { status: 400 });
     }
 
     await connectToMongoose();
@@ -50,7 +36,8 @@ export async function POST(request: NextRequest) {
 
     if (!user) {
       return NextResponse.json(
-        { success: false, message: "This reset link is invalid or has expired. Please request a new one." },
+        // `code` tells the page this is about the link, not about the password typed
+        { success: false, code: "invalid_link", message: "This reset link is invalid or has expired. Please request a new one." },
         { status: 400 }
       );
     }

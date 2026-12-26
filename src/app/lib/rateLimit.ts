@@ -21,7 +21,13 @@ const MIN = 60_000;
 
 export const RATE_LIMITS: RateLimitRule[] = [
   { pattern: /^\/api\/auth\/callback\/credentials$/, limit: 10, windowMs: 15 * MIN },
-  { pattern: /^\/api\/auth\/(request-reset|reset-password|validate-reset-token)$/, limit: 5, windowMs: 15 * MIN, methods: ["POST"] },
+  // Password reset. Asking for a link stays tight. Opening a link and saving the new password
+  // each have their own, roomier count: a member whose first password is refused opens the link
+  // and tries again, and the token in the link (256 random bits) cannot be guessed anyway. One
+  // shared count of 5 used to lock a member out after a single refused password.
+  { pattern: /^\/api\/auth\/request-reset$/, limit: 5, windowMs: 15 * MIN, methods: ["POST"] },
+  { pattern: /^\/api\/auth\/validate-reset-token$/, limit: 30, windowMs: 15 * MIN, methods: ["POST"] },
+  { pattern: /^\/api\/auth\/reset-password$/, limit: 10, windowMs: 15 * MIN, methods: ["POST"] },
   { pattern: /^\/api\/register$/, limit: 5, windowMs: 60 * MIN, methods: ["POST"] },
   { pattern: /^\/api\/contact$/, limit: 5, windowMs: 15 * MIN, methods: ["POST"] },
   // a coach may register a whole squad from one phone (or one venue Wi-Fi), so allow more here
