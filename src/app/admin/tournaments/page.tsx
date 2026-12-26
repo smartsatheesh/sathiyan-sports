@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
 import {
@@ -65,6 +65,8 @@ import { COMPETITIONS, COMPETITION_LABELS, Competition, SCORE_LABEL, SPORT_KEYS,
 import GenerateFixturesDialog from '../../components/tournaments/GenerateFixturesDialog';
 import { FixtureGroup, groupContents, normalizeGroups } from '../../lib/draw';
 import { useSiteSettings } from '../../hooks/useSiteSettings';
+import { MAX_SETS, cleanSets, fileLiveSet, hasLivePoints, setsText, setsWon, winnerSide } from '../../lib/liveScore';
+import { readJson } from '../../lib/fetchJson';
 
 interface Tournament {
   _id: string;
@@ -266,6 +268,12 @@ export default function AdminTournamentDashboard() {
       server: 'player1' as 'player1' | 'player2'
     }
   });
+  // The scoring sheet as it stands this instant: a tap must never work from an older copy
+  const formRef = useRef(scoreForm);
+  formRef.current = scoreForm;
+  // Points are saved as they are tapped — one request at a time per match, always the newest sheet
+  const liveSave = useRef<{ running: Promise<void> | null; waiting: Map<string, any>; failed: { url: string; body: any } | null }>({ running: null, waiting: new Map(), failed: null });
+  const [liveSaved, setLiveSaved] = useState<'' | 'saving' | 'saved' | 'failed'>('');
 
   // A link from the Money page: /admin/tournaments?tab=registrations&q=<name> opens the
   // Registrations tab on that entry
@@ -583,9 +591,10 @@ export default function AdminTournamentDashboard() {
     }
   };
 
-  const handleUpdateMatchScore = async () => {
+  const handleUpdateMatchScore = async (form: typeof scoreForm = formRef.current) => {
     if (!editingMatch) return;
-    if (singleScore && scoreForm.status === 'completed' && editingMatch.stage !== 'league' && !scoreForm.winnerName) {
+    const completed = form.status === 'completed';
+    if (singleScore && completed && editingMatch.stage !== 'league' && !form.winnerName) {
       alert(rules.scoring === 'points'
         ? 'Every bout needs a winner — pick who the judges gave it to.'
         : rules.scoring === 'runs'
@@ -593,46 +602,57 @@ export default function AdminTournamentDashboard() {
           : 'Knockout games need a winner — if it ended level, pick who won on penalties.');
       return;
     }
+    // Scored in sets: whoever won more sets is the winner, unless one was chosen by hand
+    const winnerName = !singleScore && completed ? form.winnerName || winnerBySets(form) : form.winnerName;
+    if (!singleScore && completed && editingMatch.stage !== 'league' && !winnerName) {
+      alert('Who won? Enter the set scores or choose the winner — a knockout match needs one.');
+      return;
+    }
 
+    const url = `/api/tournaments/${editingMatch.tournamentId}/matches/${editingMatch._id}`;
     try {
-      const response = await fetch(`/api/tournaments/${editingMatch.tournamentId}/matches/${editingMatch._id}`, {
+      // a point that is still being saved must not arrive after this and put the match back to live
+      await settleLive(url);
+      const response = await fetch(url, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          round: scoreForm.round,
-          matchNumber: scoreForm.matchNumber,
-          player1Name: scoreForm.player1Name,
-          player2Name: scoreForm.player2Name || undefined,
-          player1Partner: scoreForm.player1Partner || undefined,
-          player2Partner: scoreForm.player2Partner || undefined,
-          courtNumber: scoreForm.courtNumber || undefined,
-          scheduledTime: scoreForm.scheduledTime || undefined,
-          status: scoreForm.status,
+          round: form.round,
+          matchNumber: form.matchNumber,
+          player1Name: form.player1Name,
+          player2Name: form.player2Name || undefined,
+          player1Partner: form.player1Partner || undefined,
+          player2Partner: form.player2Partner || undefined,
+          courtNumber: form.courtNumber || undefined,
+          scheduledTime: form.scheduledTime || undefined,
+          status: form.status,
           score: {
-            player1Sets: scoreForm.player1Sets,
-            player2Sets: scoreForm.player2Sets,
-            sets: singleScore ? [] : scoreForm.sets
+            player1Sets: form.player1Sets,
+            player2Sets: form.player2Sets,
+            sets: singleScore ? [] : form.sets
           },
-          // football league games can end level, so an empty winner (a draw) is sent as-is
-          winnerName: singleScore && scoreForm.status === 'completed' ? scoreForm.winnerName : scoreForm.winnerName || undefined,
-          duration: scoreForm.duration,
-          liveScore: scoreForm.status !== 'live'
+          // Only a finished match has a winner (the server marks any match with a winner as
+          // completed). Football league games can end level, so an empty winner (a draw) is
+          // sent as it is.
+          winnerName: !completed ? '' : singleScore ? form.winnerName : winnerName || undefined,
+          duration: form.duration,
+          liveScore: form.status !== 'live'
             ? undefined
             : singleScore
-              ? { currentSet: 1, player1CurrentScore: scoreForm.player1Sets, player2CurrentScore: scoreForm.player2Sets, server: 'player1' }
-              : scoreForm.liveScore
+              ? { currentSet: 1, player1CurrentScore: form.player1Sets, player2CurrentScore: form.player2Sets, server: 'player1' }
+              : form.liveScore
         }),
       });
 
-      const result = await response.json();
+      const result = await readJson(response);
 
       if (result.success) {
         setScoreDialog(false);
         fetchMatches(selectedTournament);
         setEditingMatch(null);
-        alert('Match updated successfully!');
+        alert(completed && winnerName ? `Match completed. Winner: ${winnerName}` : 'Match updated successfully!');
       } else {
         alert(result.error || 'Failed to update match');
       }
@@ -760,11 +780,16 @@ export default function AdminTournamentDashboard() {
 
   const handleStartMatch = async (match: Match) => {
     try {
-      await fetch(`/api/tournaments/${match.tournamentId}/matches/${match._id}`, {
+      const liveScore = { currentSet: Math.min(MAX_SETS, (match.score?.sets?.length || 0) + 1), player1CurrentScore: 0, player2CurrentScore: 0, server: 'player1' as const };
+      const res = await fetch(`/api/tournaments/${match.tournamentId}/matches/${match._id}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'live', liveScore: { currentSet: 1, player1CurrentScore: 0, player2CurrentScore: 0, server: 'player1' } }),
+        body: JSON.stringify({ status: 'live', winnerName: '', liveScore }),
       });
+      const result = await readJson(res);
       fetchMatches(selectedTournament);
+      if (!res.ok || !result.success) { setError(result.error || 'Failed to start match'); return; }
+      // straight to the scoring sheet: the next thing a scorer does is count the points
+      openEditScore({ ...match, status: 'live', winnerName: '', liveScore });
     } catch { setError('Failed to start match'); }
   };
 
@@ -797,8 +822,176 @@ export default function AdminTournamentDashboard() {
     }
   };
 
+  type ScoreForm = typeof scoreForm;
+  const setForm = (next: ScoreForm) => {
+    formRef.current = next;
+    setScoreForm(next);
+  };
+
+  /** Who the sets make the winner (more sets won); '' while they are level */
+  const winnerBySets = (f: ScoreForm, sets: ScoreForm['sets'] = f.sets) => {
+    const side = winnerSide(cleanSets(sets));
+    return side === 'player1' ? f.player1Name : side === 'player2' ? f.player2Name || '' : '';
+  };
+
+  /** A changed set list: sets won are counted again and, on a finished match, the winner follows
+   *  the sets unless somebody else was chosen by hand */
+  const withSets = (f: ScoreForm, sets: ScoreForm['sets']): ScoreForm => {
+    const following = !f.winnerName || f.winnerName === winnerBySets(f);
+    return { ...f, sets, ...setsWon(sets), winnerName: f.status === 'completed' && following ? winnerBySets(f, sets) : f.winnerName };
+  };
+
+  /** What a tap saves: the match is live, with the sheet's sets and the points of the set in play */
+  const liveBody = (f: ScoreForm) => ({
+    status: 'live' as const,
+    winnerName: '',
+    score: { player1Sets: f.player1Sets, player2Sets: f.player2Sets, sets: singleScore ? [] : f.sets },
+    liveScore: singleScore
+      ? { currentSet: 1, player1CurrentScore: f.player1Sets, player2CurrentScore: f.player2Sets, server: 'player1' as const }
+      : f.liveScore,
+  });
+
+  const sendLive = (job: { url: string; body: any }) => {
+    const q = liveSave.current;
+    q.waiting.delete(job.url);
+    q.waiting.set(job.url, job.body);
+    q.failed = null;
+    if (q.running) return;
+    q.running = (async () => {
+      setLiveSaved('saving');
+      let ok = true;
+      while (q.waiting.size) {
+        const [url, body] = q.waiting.entries().next().value as [string, any];
+        q.waiting.delete(url);
+        try {
+          const res = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+          const result = await readJson(res);
+          ok = res.ok && Boolean(result.success);
+        } catch {
+          ok = false;
+        }
+        // a newer tap for the same match replaces a save that failed; otherwise it can be retried
+        if (!ok && !q.waiting.has(url)) q.failed = { url, body };
+      }
+      q.running = null;
+      setLiveSaved(q.failed ? 'failed' : 'saved');
+    })();
+  };
+
+  /** Before the sheet is saved as a whole: forget a tap still waiting for this match and let the one on its way finish */
+  const settleLive = async (url: string) => {
+    const q = liveSave.current;
+    q.waiting.delete(url);
+    if (q.failed?.url === url) q.failed = null;
+    if (q.running) await q.running;
+  };
+
+  const pushLive = (f: ScoreForm) => {
+    if (!editingMatch) return;
+    const body = liveBody(f);
+    sendLive({ url: `/api/tournaments/${editingMatch.tournamentId}/matches/${editingMatch._id}`, body });
+    // the fixtures behind the sheet show the same score
+    setMatches((list) => list.map((m) => (m._id === editingMatch._id ? { ...m, status: 'live', winnerName: '', score: { ...m.score, ...body.score }, liveScore: body.liveScore } : m)));
+  };
+
+  /** One point more (or one less, to correct a slip) in the set being played — saved at once */
+  const livePoint = (side: 'player1' | 'player2', delta: 1 | -1) => {
+    const f = formRef.current;
+    const key = side === 'player1' ? 'player1CurrentScore' : 'player2CurrentScore';
+    const next: ScoreForm = { ...f, liveScore: { ...f.liveScore, [key]: Math.max(0, f.liveScore[key] + delta), ...(delta > 0 ? { server: side } : {}) } };
+    setForm(next);
+    pushLive(next);
+  };
+
+  /** The set is over: its points are filed as that set and the next set starts at 0–0 */
+  const endSet = () => {
+    const f = formRef.current;
+    const sets = fileLiveSet(f.sets, f.liveScore);
+    const next: ScoreForm = {
+      ...withSets(f, sets),
+      liveScore: { ...f.liveScore, currentSet: Math.min(MAX_SETS, sets.length + 1), player1CurrentScore: 0, player2CurrentScore: 0 },
+    };
+    setForm(next);
+    pushLive(next);
+  };
+
+  /** "+ Add Set": while points are in play that is the end of the set; otherwise an empty row to type into, as before */
+  const addSet = () => {
+    const f = formRef.current;
+    const level = f.liveScore.player1CurrentScore === f.liveScore.player2CurrentScore;
+    if (f.status === 'live' && !singleScore && hasLivePoints(f.liveScore) && !level) {
+      endSet();
+      return;
+    }
+    const sets = [...f.sets, { set: f.sets.length + 1, player1Score: 0, player2Score: 0 }];
+    const next = withSets(f, sets);
+    // a row for the set in play means that set is being written by hand: the next one is in play
+    setForm(f.status === 'live' && !hasLivePoints(f.liveScore) ? { ...next, liveScore: { ...f.liveScore, currentSet: Math.min(MAX_SETS, sets.length + 1) } } : next);
+  };
+
+  /** Deleting a set; the last one, with no points in play, comes back as the set in play (a set ended by mistake) */
+  const removeSet = (idx: number) => {
+    const f = formRef.current;
+    const row = f.sets[idx];
+    const sets = f.sets.filter((_, i) => i !== idx).map((s, i) => ({ ...s, set: i + 1 }));
+    let next = withSets(f, sets);
+    if (f.status === 'live' && !singleScore) {
+      const undo = idx === f.sets.length - 1 && !hasLivePoints(f.liveScore);
+      next = {
+        ...next,
+        liveScore: {
+          ...f.liveScore,
+          currentSet: Math.min(MAX_SETS, sets.length + 1),
+          ...(undo ? { player1CurrentScore: row.player1Score, player2CurrentScore: row.player2Score } : {}),
+        },
+      };
+    }
+    setForm(next);
+    if (next.status === 'live' && !singleScore) pushLive(next);
+  };
+
+  /** The sheet once the match is marked completed: the points in play become their set and the sets name the winner */
+  const finishForm = (f: ScoreForm): ScoreForm => {
+    const done: ScoreForm = { ...f, status: 'completed' };
+    if (singleScore) return done;
+    return withSets(done, f.status === 'live' ? fileLiveSet(f.sets, f.liveScore) : f.sets);
+  };
+
+  /** "End match": the points in play are the last set, whoever won more sets is the winner */
+  const endMatch = async () => {
+    const f = formRef.current;
+    if (hasLivePoints(f.liveScore) && f.liveScore.player1CurrentScore === f.liveScore.player2CurrentScore) {
+      alert('This set is level. Play it out, or correct the points, before ending the match.');
+      return;
+    }
+    const done = finishForm(f);
+    if (!done.winnerName) {
+      // nothing was scored or the sets are level: the scorer says who won, then saves
+      setForm(done);
+      alert(done.sets.length ? 'The sets are level — choose the winner below, then press Save.' : 'No points were recorded — choose the winner below, then press Save.');
+      return;
+    }
+    const partner = done.winnerName === done.player1Name ? done.player1Partner : done.player2Partner;
+    if (!confirm(`End the match?\n\nWinner: ${done.winnerName}${partner ? ` / ${partner}` : ''}\nScore: ${setsText(done.sets)}`)) return;
+    setForm(done);
+    await handleUpdateMatchScore(done);
+  };
+
+  const liveSavedNote = liveSaved ? (
+    <Typography
+      variant="caption"
+      data-testid="live-saved"
+      data-state={liveSaved}
+      onClick={liveSaved === 'failed' ? () => liveSave.current.failed && sendLive(liveSave.current.failed) : undefined}
+      sx={{ fontWeight: 700, whiteSpace: 'nowrap', color: liveSaved === 'failed' ? 'error.main' : liveSaved === 'saved' ? 'success.main' : 'text.secondary', cursor: liveSaved === 'failed' ? 'pointer' : 'default' }}
+    >
+      {liveSaved === 'saving' ? 'Saving…' : liveSaved === 'saved' ? 'Saved ✓' : 'Not saved — tap here to try again'}
+    </Typography>
+  ) : null;
+
   const openEditScore = (match: Match) => {
     setEditingMatch(match);
+    setLiveSaved('');
     setScoreForm({
       round: match.round || '',
       matchNumber: match.matchNumber || 1,
@@ -814,11 +1007,12 @@ export default function AdminTournamentDashboard() {
       sets: match.score.sets || [],
       winnerName: match.winnerName || '',
       duration: match.duration || 0,
-      liveScore: match.liveScore || {
-        currentSet: 1,
-        player1CurrentScore: 0,
-        player2CurrentScore: 0,
-        server: 'player1'
+      // the set in play; with none recorded it is the one after the sets already filed
+      liveScore: {
+        currentSet: match.liveScore?.currentSet || Math.min(MAX_SETS, (match.score.sets?.length || 0) + 1),
+        player1CurrentScore: match.liveScore?.player1CurrentScore || 0,
+        player2CurrentScore: match.liveScore?.player2CurrentScore || 0,
+        server: match.liveScore?.server || 'player1'
       }
     });
     setScoreDialog(true);
@@ -1172,7 +1366,7 @@ export default function AdminTournamentDashboard() {
                           </Box>
 
                           {/* Set-by-set scores */}
-                          {isDone && match.score.sets?.length > 0 && (
+                          {(isDone || isLive) && match.score.sets?.length > 0 && (
                             <Stack direction="row" spacing={0.5} justifyContent="center" sx={{ mb: 1 }}>
                               {match.score.sets.map(s => (
                                 <Chip key={s.set} size="small" variant="outlined" label={`${s.player1Score}-${s.player2Score}`} sx={{ fontSize: '0.7rem' }} />
@@ -2145,12 +2339,11 @@ export default function AdminTournamentDashboard() {
 
           <Select
             value={scoreForm.status}
-            onChange={(e) =>
-              setScoreForm({
-                ...scoreForm,
-                status: e.target.value as any,
-              })
-            }
+            onChange={(e) => {
+              const status = e.target.value as ScoreForm['status'];
+              // marked completed: the points in play become their set and the sets name the winner
+              setForm(status === 'completed' ? finishForm(formRef.current) : { ...formRef.current, status });
+            }}
             label="Match Status"
           >
             <MenuItem value="scheduled">
@@ -2183,18 +2376,25 @@ export default function AdminTournamentDashboard() {
             <Typography variant="subtitle2" fontWeight={700} color={scoreForm.status === 'live' ? 'error.main' : undefined}>
               {SCORE_LABEL[rules.scoring]}{editingMatch?.stage === 'league' ? ` · league match (${drawWord.toLowerCase()}s allowed)` : rules.scoring === 'points' ? ' · bout' : ' · knockout match'}
             </Typography>
+            {scoreForm.status === 'live' && (
+              <Typography variant="caption" color="text.secondary" component="div">
+                Every change is saved and shows on the public page within a few seconds. {liveSavedNote}
+              </Typography>
+            )}
           </Grid>
           {(['player1', 'player2'] as const).map((side) => {
             const key = side === 'player1' ? 'player1Sets' : 'player2Sets';
-            const setGoals = (v: number) =>
-              setScoreForm((f) => {
-                const next = { ...f, [key]: Math.max(0, v) };
-                // winner follows the goals; a level knockout game needs a winner picked (penalties)
-                const g1 = side === 'player1' ? Math.max(0, v) : f.player1Sets;
-                const g2 = side === 'player2' ? Math.max(0, v) : f.player2Sets;
-                next.winnerName = g1 > g2 ? f.player1Name : g2 > g1 ? f.player2Name : editingMatch?.stage === 'league' ? '' : f.winnerName;
-                return next;
-              });
+            const setGoals = (v: number) => {
+              const f = formRef.current;
+              const next = { ...f, [key]: Math.max(0, v) } as ScoreForm;
+              // winner follows the goals; a level knockout game needs a winner picked (penalties)
+              const g1 = side === 'player1' ? Math.max(0, v) : f.player1Sets;
+              const g2 = side === 'player2' ? Math.max(0, v) : f.player2Sets;
+              next.winnerName = g1 > g2 ? f.player1Name : g2 > g1 ? f.player2Name || '' : editingMatch?.stage === 'league' ? '' : f.winnerName;
+              setForm(next);
+              // while the match is live every change is saved, so the public page follows
+              if (next.status === 'live') pushLive(next);
+            };
             return (
               <Grid item xs={6} key={side}>
                 <Typography variant="caption" noWrap display="block">{scoreForm[`${side}Name`] || (side === 'player1' ? 'Team 1' : 'Team 2')}</Typography>
@@ -2215,147 +2415,67 @@ export default function AdminTournamentDashboard() {
       {scoreForm.status === 'live' && !singleScore && (
         <>
           <Grid item xs={12}>
-            <Typography
-              variant="subtitle2"
-              fontWeight={700}
-              color="error.main"
-            >
-              Current Set Score — Set {scoreForm.liveScore.currentSet}
-            </Typography>
-          </Grid>
-
-          {/* Player 1 live score */}
-          <Grid item xs={5}>
-            <Typography variant="caption">
-              {scoreForm.player1Name || 'Player 1'}
-            </Typography>
-
-            <Stack
-              direction="row"
-              alignItems="center"
-              spacing={1}
-            >
-              <IconButton
-                size="small"
-                onClick={() =>
-                  setScoreForm(f => ({
-                    ...f,
-                    liveScore: {
-                      ...f.liveScore,
-                      player1CurrentScore: Math.max(
-                        0,
-                        f.liveScore.player1CurrentScore - 1
-                      ),
-                    },
-                  }))
-                }
-              >
-                −
-              </IconButton>
-
-              <Typography
-                variant="h4"
-                fontWeight={800}
-                sx={{
-                  minWidth: 40,
-                  textAlign: 'center',
-                }}
-              >
-                {scoreForm.liveScore.player1CurrentScore}
+            <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
+              <Typography variant="subtitle2" fontWeight={700} color="error.main">
+                Set {scoreForm.liveScore.currentSet || scoreForm.sets.length + 1} — tap +1 for every point
               </Typography>
-
-              <IconButton
-                size="small"
-                onClick={() =>
-                  setScoreForm(f => ({
-                    ...f,
-                    liveScore: {
-                      ...f.liveScore,
-                      player1CurrentScore:
-                        f.liveScore.player1CurrentScore + 1,
-                    },
-                  }))
-                }
-              >
-                +
-              </IconButton>
+              {liveSavedNote}
             </Stack>
-          </Grid>
-
-          {/* VS */}
-          <Grid
-            item
-            xs={2}
-            sx={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <Typography
-              variant="h5"
-              color="text.secondary"
-            >
-              –
+            <Typography variant="caption" color="text.secondary">
+              Each tap is saved and shows on the public page within a few seconds.
             </Typography>
           </Grid>
 
-          {/* Player 2 live score */}
-          <Grid item xs={5}>
-            <Typography variant="caption">
-              {scoreForm.player2Name || 'Player 2'}
-            </Typography>
+          {(['player1', 'player2'] as const).map((side) => {
+            const points = side === 'player1' ? scoreForm.liveScore.player1CurrentScore : scoreForm.liveScore.player2CurrentScore;
+            const name = (side === 'player1' ? scoreForm.player1Name : scoreForm.player2Name) || (side === 'player1' ? 'Player 1' : 'Player 2');
+            const serving = scoreForm.liveScore.server === side && hasLivePoints(scoreForm.liveScore);
+            return (
+              <Grid item xs={6} key={side}>
+                <Box sx={{ border: 1, borderColor: 'divider', borderRadius: 2, p: 1, textAlign: 'center' }} data-testid={`live-${side}`}>
+                  <Typography variant="body2" fontWeight={700} noWrap>
+                    {name}{serving ? ' 🏸' : ''}
+                  </Typography>
+                  <Typography fontWeight={900} data-testid={`live-${side}-points`} sx={{ fontSize: '3rem', lineHeight: 1.15, color: 'error.main', fontVariantNumeric: 'tabular-nums' }}>
+                    {points}
+                  </Typography>
+                  <Stack direction="row" spacing={1}>
+                    <Button variant="outlined" color="inherit" onClick={() => livePoint(side, -1)} disabled={points === 0} aria-label={`One point less for ${name}`} data-testid={`live-${side}-minus`} sx={{ minWidth: 48, px: 0 }}>
+                      −1
+                    </Button>
+                    <Button variant="contained" color="error" fullWidth onClick={() => livePoint(side, 1)} aria-label={`One point for ${name}`} data-testid={`live-${side}-plus`} sx={{ fontWeight: 900, fontSize: '1.15rem', py: 1.25 }}>
+                      +1
+                    </Button>
+                  </Stack>
+                </Box>
+              </Grid>
+            );
+          })}
 
-            <Stack
-              direction="row"
-              alignItems="center"
-              spacing={1}
+          <Grid item xs={6}>
+            <Button
+              fullWidth
+              variant="outlined"
+              onClick={endSet}
+              data-testid="end-set"
+              disabled={
+                !hasLivePoints(scoreForm.liveScore) ||
+                scoreForm.liveScore.player1CurrentScore === scoreForm.liveScore.player2CurrentScore ||
+                (scoreForm.liveScore.currentSet || 1) >= MAX_SETS
+              }
             >
-              <IconButton
-                size="small"
-                onClick={() =>
-                  setScoreForm(f => ({
-                    ...f,
-                    liveScore: {
-                      ...f.liveScore,
-                      player2CurrentScore: Math.max(
-                        0,
-                        f.liveScore.player2CurrentScore - 1
-                      ),
-                    },
-                  }))
-                }
-              >
-                −
-              </IconButton>
-
-              <Typography
-                variant="h4"
-                fontWeight={800}
-                sx={{
-                  minWidth: 40,
-                  textAlign: 'center',
-                }}
-              >
-                {scoreForm.liveScore.player2CurrentScore}
-              </Typography>
-
-              <IconButton
-                size="small"
-                onClick={() =>
-                  setScoreForm(f => ({
-                    ...f,
-                    liveScore: {
-                      ...f.liveScore,
-                      player2CurrentScore:
-                        f.liveScore.player2CurrentScore + 1,
-                    },
-                  }))
-                }
-              >
-                +
-              </IconButton>
-            </Stack>
+              Set over · start Set {(scoreForm.liveScore.currentSet || scoreForm.sets.length + 1) + 1}
+            </Button>
+          </Grid>
+          <Grid item xs={6}>
+            <Button fullWidth variant="contained" color="success" onClick={endMatch} data-testid="end-match">
+              End match
+            </Button>
+          </Grid>
+          <Grid item xs={12}>
+            <Typography variant="caption" color="text.secondary">
+              “Set over” files these points as Set {scoreForm.liveScore.currentSet || scoreForm.sets.length + 1} below and starts the next set at 0–0. “End match” files them as the last set and marks the winner. Ended a set by mistake? Delete it below and its points come back.
+            </Typography>
           </Grid>
 
           {/* Current Set */}
@@ -2435,22 +2555,7 @@ export default function AdminTournamentDashboard() {
                 Set Scores
               </Typography>
 
-              <Button
-                size="small"
-                onClick={() =>
-                  setScoreForm(f => ({
-                    ...f,
-                    sets: [
-                      ...f.sets,
-                      {
-                        set: f.sets.length + 1,
-                        player1Score: 0,
-                        player2Score: 0,
-                      },
-                    ],
-                  }))
-                }
-              >
+              <Button size="small" onClick={addSet} data-testid="add-set">
                 + Add Set
               </Button>
             </Stack>
@@ -2496,20 +2601,7 @@ export default function AdminTournamentDashboard() {
                       player1Score: v,
                     };
 
-                    setScoreForm(f => ({
-                      ...f,
-                      sets,
-                      player1Sets: sets.filter(
-                        s =>
-                          s.player1Score >
-                          s.player2Score
-                      ).length,
-                      player2Sets: sets.filter(
-                        s =>
-                          s.player2Score >
-                          s.player1Score
-                      ).length,
-                    }));
+                    setForm(withSets(formRef.current, sets));
                   }}
                 />
               </Grid>
@@ -2539,20 +2631,7 @@ export default function AdminTournamentDashboard() {
                       player2Score: v,
                     };
 
-                    setScoreForm(f => ({
-                      ...f,
-                      sets,
-                      player1Sets: sets.filter(
-                        s =>
-                          s.player1Score >
-                          s.player2Score
-                      ).length,
-                      player2Sets: sets.filter(
-                        s =>
-                          s.player2Score >
-                          s.player1Score
-                      ).length,
-                    }));
+                    setForm(withSets(formRef.current, sets));
                   }}
                 />
               </Grid>
@@ -2562,14 +2641,8 @@ export default function AdminTournamentDashboard() {
                 <IconButton
                   size="small"
                   color="error"
-                  onClick={() =>
-                    setScoreForm(f => ({
-                      ...f,
-                      sets: f.sets.filter(
-                        (_, i) => i !== idx
-                      ),
-                    }))
-                  }
+                  aria-label={`Delete set ${s.set}`}
+                  onClick={() => removeSet(idx)}
                 >
                   <Delete fontSize="small" />
                 </IconButton>
@@ -2663,12 +2736,13 @@ export default function AdminTournamentDashboard() {
 
   <DialogActions>
     <Button onClick={() => setScoreDialog(false)}>
-      Cancel
+      {scoreForm.status === 'live' ? 'Close' : 'Cancel'}
     </Button>
 
     <Button
       variant="contained"
-      onClick={handleUpdateMatchScore}
+      onClick={() => handleUpdateMatchScore()}
+      data-testid="score-save"
     >
       Save
     </Button>

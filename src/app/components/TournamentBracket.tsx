@@ -3,6 +3,7 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box, Typography, Chip, Stack, IconButton, Tooltip } from '@mui/material';
 import { Shuffle, EmojiEvents } from '@mui/icons-material';
+import { setsText } from '../lib/liveScore';
 
 export interface BracketMatch {
   _id: string;
@@ -18,7 +19,9 @@ export interface BracketMatch {
   courtNumber?: string;
   scheduledTime?: string;
   status: 'scheduled' | 'live' | 'completed' | 'cancelled';
-  score?: { player1Sets: number; player2Sets: number };
+  score?: { player1Sets: number; player2Sets: number; sets?: { set: number; player1Score: number; player2Score: number }[] };
+  /** The points of the set being played, shown while the match is live */
+  liveScore?: { currentSet?: number; player1CurrentScore?: number; player2CurrentScore?: number } | null;
   winnerName?: string;
   nextMatchNumber?: number | null;
 }
@@ -128,6 +131,13 @@ export default function TournamentBracket({ matches, isAdmin = false, onMatchCli
     const known = (name?: string) => Boolean(name) && name !== 'TBD';
     const club1 = clubOf && known(m.player1Name) ? clubOf(m.player1Name, m.player1Partner) : '';
     const club2 = clubOf && known(m.player2Name) ? clubOf(m.player2Name, m.player2Partner) : '';
+    // while a match is live its row ends with the points of the set in play, in red
+    const live1 = isLive && m.liveScore ? m.liveScore.player1CurrentScore ?? 0 : null;
+    const live2 = isLive && m.liveScore ? m.liveScore.player2CurrentScore ?? 0 : null;
+    const setScores = isDone ? setsText(m.score?.sets, '  ') : '';
+    // the winner of the Final has won these fixtures
+    const champion = m.round === 'Final' && isDone && m.winnerName ? m.winnerName : '';
+    const championPartner = champion ? (p1Wins ? m.player1Partner : p2Wins ? m.player2Partner : '') : '';
     const clubLine = (club: string) =>
       club ? (
         <Typography variant="caption" color="text.secondary" noWrap component="div" sx={{ fontSize: '0.66rem', lineHeight: 1.2 }} data-testid="bracket-club">
@@ -155,6 +165,11 @@ export default function TournamentBracket({ matches, isAdmin = false, onMatchCli
             #{m.matchNumber}{m.courtNumber ? ` · Court ${m.courtNumber}` : ''}
           </Typography>
           {isLive && <Chip label="LIVE" size="small" color="error" sx={{ height: 16, fontSize: '0.6rem' }} />}
+          {setScores && (
+            <Typography variant="caption" color="text.secondary" noWrap sx={{ fontVariantNumeric: 'tabular-nums', ml: 1 }} data-testid="bracket-sets">
+              {setScores}
+            </Typography>
+          )}
         </Box>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', px: 1, py: 0.75, borderBottom: '1px solid #eee' }}>
           <Box sx={{ minWidth: 0, maxWidth: width - 80 }}>
@@ -166,6 +181,7 @@ export default function TournamentBracket({ matches, isAdmin = false, onMatchCli
           </Box>
           {p1Wins && <EmojiEvents sx={{ fontSize: 14, color: '#FFD700' }} />}
           {isDone && <Typography variant="body2" fontWeight={700}>{m.score?.player1Sets ?? 0}</Typography>}
+          {live1 !== null && <Typography variant="body2" fontWeight={800} color="error.main" data-testid="bracket-live">{live1}</Typography>}
         </Box>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', px: 1, py: 0.75 }}>
           <Box sx={{ minWidth: 0, maxWidth: width - 80 }}>
@@ -177,7 +193,16 @@ export default function TournamentBracket({ matches, isAdmin = false, onMatchCli
           </Box>
           {p2Wins && <EmojiEvents sx={{ fontSize: 14, color: '#FFD700' }} />}
           {isDone && <Typography variant="body2" fontWeight={700}>{m.score?.player2Sets ?? 0}</Typography>}
+          {live2 !== null && <Typography variant="body2" fontWeight={800} color="error.main" data-testid="bracket-live">{live2}</Typography>}
         </Box>
+        {champion && (
+          <Box sx={{ px: 1, py: 0.5, bgcolor: '#fff8e1', borderTop: '1px solid #ffe082', display: 'flex', alignItems: 'center', gap: 0.5 }} data-testid="bracket-winner">
+            <EmojiEvents sx={{ fontSize: 16, color: '#f9a825' }} />
+            <Typography variant="caption" fontWeight={800} noWrap>
+              Winner: {champion}{championPartner ? ` / ${championPartner}` : ''}
+            </Typography>
+          </Box>
+        )}
       </Box>
     );
   };

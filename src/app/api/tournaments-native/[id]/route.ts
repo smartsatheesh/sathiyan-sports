@@ -3,6 +3,7 @@ import { canEditTournaments, canManageTournaments } from "@/app/lib/roles";
 import { MongoClient, ObjectId } from 'mongodb';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../lib/authConfig';
+import { publicMatch } from '../../../lib/tournamentPublic';
 
 export async function GET(
   request: Request,
@@ -91,33 +92,7 @@ export async function GET(
           paymentStatus: player.paymentStatus,
         }),
       })),
-      matches: matches.map(match => ({
-        _id: match._id.toString(),
-        // Support both old (team1/team2) and new (player1Name/player2Name) field names
-        team1: match.team1 || match.player1Name || 'TBD',
-        team2: match.team2 || match.player2Name || 'TBD',
-        player1Name: match.player1Name || match.team1 || 'TBD',
-        player2Name: match.player2Name || match.team2 || 'TBD',
-        player1Partner: match.player1Partner || '',
-        player2Partner: match.player2Partner || '',
-        player1TeamId: match.player1TeamId || '',
-        player2TeamId: match.player2TeamId || '',
-        category: match.category || '',
-        matchCode: match.matchCode || `M${match.matchNumber}`,
-        matchNumber: match.matchNumber,
-        status: match.status,
-        round: match.round,
-        scheduledTime: match.scheduledTime,
-        venue: match.venue || '',
-        courtNumber: match.courtNumber || '',
-        score: match.score || { player1Sets: 0, player2Sets: 0, sets: [] },
-        liveScore: match.liveScore || null,
-        winnerName: match.winnerName || '',
-        nextMatchNumber: match.nextMatchNumber || null,
-        nextMatchSlot: match.nextMatchSlot || null,
-        stage: match.stage || 'knockout',
-        tournamentId: match.tournamentId.toString()
-      }))
+      matches: matches.map(publicMatch)
     };
 
     return NextResponse.json({

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Alert,
@@ -35,6 +35,7 @@ import TournamentBracket from "../../components/TournamentBracket";
 import LeagueTable from "../../components/LeagueTable";
 import { leagueFinished, leagueTable, qualifierCount } from "../../lib/league";
 import { TOURNAMENT_SPORTS, sportRules } from "../../lib/tournamentSports";
+import { categoryWinners } from "../../lib/liveScore";
 
 interface Tournament {
   _id: string;
@@ -65,7 +66,7 @@ interface Match {
   scheduledTime?: string;
   winnerName?: string;
   score?: { player1Sets: number; player2Sets: number; sets?: { set: number; player1Score: number; player2Score: number }[] };
-  liveScore?: { currentSet: number; player1CurrentScore: number; player2CurrentScore: number } | null;
+  liveScore?: { currentSet: number; player1CurrentScore: number; player2CurrentScore: number; server?: "player1" | "player2" } | null;
   nextMatchNumber?: number | null;
   stage?: "league" | "knockout";
 }
@@ -99,25 +100,43 @@ const STATUS_COLOR: Record<string, "error" | "warning" | "success" | "default"> 
 const fmtDate = (iso?: string) => (iso ? new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "");
 const team = (name: string, partner?: string) => (partner ? `${name} / ${partner}` : name);
 
-function MatchRow({ m }: { m: Match }) {
+// How often the page asks for the scores: while a match is being played, and while it waits for one
+const LIVE_REFRESH_MS = 5000;
+const IDLE_REFRESH_MS = 30000;
+
+/**
+ * One match. `setsSport` = scored in sets (badminton): the finished sets are listed and the points
+ * of the set in play follow in red. `big` is the "Live now" card at the top of the page, which
+ * also says which fixtures and round the match belongs to.
+ */
+function MatchRow({ m, setsSport, big = false }: { m: Match; setsSport: boolean; big?: boolean }) {
   const live = m.status === "live";
   const done = m.status === "completed";
   const sets = m.score?.sets?.filter((s) => s.player1Score || s.player2Score) || [];
+  const liveSet = live && m.liveScore ? m.liveScore : null;
+  // the set in play is shown once, in red — not also as a finished set while it is being corrected
+  const setNow = liveSet && setsSport ? liveSet.currentSet || sets.length + 1 : 0;
+  const finished = setNow ? sets.filter((s) => s.set !== setNow) : sets;
+  const played = (liveSet?.player1CurrentScore || 0) + (liveSet?.player2CurrentScore || 0) > 0;
   const rows = [
-    { name: m.player1Name, partner: m.player1Partner, setsWon: m.score?.player1Sets ?? 0, side: "player1Score" as const, live: m.liveScore?.player1CurrentScore },
-    { name: m.player2Name, partner: m.player2Partner, setsWon: m.score?.player2Sets ?? 0, side: "player2Score" as const, live: m.liveScore?.player2CurrentScore },
+    { name: m.player1Name, partner: m.player1Partner, setsWon: m.score?.player1Sets ?? 0, side: "player1Score" as const, live: liveSet?.player1CurrentScore, serving: liveSet?.server === "player1" },
+    { name: m.player2Name, partner: m.player2Partner, setsWon: m.score?.player2Sets ?? 0, side: "player2Score" as const, live: liveSet?.player2CurrentScore, serving: liveSet?.server === "player2" },
   ];
+  // finished with only the winner recorded: there is no score to show
+  const noScore = done && sets.length === 0 && !rows[0].setsWon && !rows[1].setsWon && Boolean(m.winnerName);
 
   return (
-    <Card variant="outlined" sx={{ borderRadius: 3, borderColor: live ? "error.main" : "divider", borderWidth: live ? 2 : 1 }}>
+    <Card variant="outlined" data-testid={big ? "live-card" : "match-row"} data-match={m.matchNumber} sx={{ borderRadius: 3, borderColor: live ? "error.main" : "divider", borderWidth: live ? 2 : 1 }}>
       <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ px: 1.5, pt: 1 }}>
-        <Typography variant="caption" color="text.secondary">
+        <Typography variant="caption" color="text.secondary" noWrap sx={{ minWidth: 0 }}>
+          {big && [m.category, m.round].filter(Boolean).join(" · ") + " · "}
           Match {m.matchNumber}
           {m.courtNumber && ` · Court ${m.courtNumber}`}
-          {m.scheduledTime && ` · ${new Date(m.scheduledTime).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}`}
+          {!big && m.scheduledTime && ` · ${new Date(m.scheduledTime).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}`}
+          {setNow > 0 && ` · Set ${setNow}`}
         </Typography>
         {live ? (
-          <Chip size="small" color="error" label="LIVE" sx={{ fontWeight: 800, animation: "pulse 1.5s infinite", "@keyframes pulse": { "50%": { opacity: 0.55 } } }} />
+          <Chip size="small" color="error" label="LIVE" sx={{ fontWeight: 800, flexShrink: 0, ml: 1, animation: "pulse 1.5s infinite", "@keyframes pulse": { "50%": { opacity: 0.55 } } }} />
         ) : done ? (
           <Chip size="small" label={m.stage === "league" && !m.winnerName ? "Draw" : sets.length === 0 ? "FT" : "Final"} variant="outlined" />
         ) : null}
@@ -127,24 +146,27 @@ function MatchRow({ m }: { m: Match }) {
           const winner = done && m.winnerName && m.winnerName === r.name;
           const tbd = !r.name || r.name === "TBD";
           return (
-            <Stack key={r.side} direction="row" alignItems="center" spacing={1} sx={{ py: 0.4 }}>
+            <Stack key={r.side} direction="row" alignItems="center" spacing={1} sx={{ py: big ? 0.6 : 0.4 }}>
               <Typography
-                sx={{ flex: 1, minWidth: 0, fontWeight: winner ? 800 : 500, color: tbd ? "text.disabled" : done && !winner ? "text.secondary" : "text.primary" }}
+                sx={{ flex: 1, minWidth: 0, fontSize: big ? "1.05rem" : undefined, fontWeight: winner || big ? 800 : 500, color: tbd ? "text.disabled" : done && !winner ? "text.secondary" : "text.primary" }}
                 noWrap
               >
                 {winner && <EmojiEvents sx={{ fontSize: 16, color: "#f9a825", mr: 0.5, verticalAlign: "-3px" }} />}
                 {tbd ? "To be decided" : team(r.name, r.partner)}
+                {setsSport && played && r.serving && (
+                  <Box component="span" title="Serving" aria-label="serving" sx={{ display: "inline-block", width: 8, height: 8, borderRadius: "50%", bgcolor: "error.main", ml: 0.75, verticalAlign: "1px" }} />
+                )}
               </Typography>
-              {sets.map((s) => (
+              {finished.map((s) => (
                 <Typography key={s.set} sx={{ width: 24, textAlign: "center", fontVariantNumeric: "tabular-nums", fontWeight: (r.side === "player1Score" ? s.player1Score > s.player2Score : s.player2Score > s.player1Score) ? 800 : 400 }}>
                   {s[r.side]}
                 </Typography>
               ))}
-              {done && sets.length === 0 && (
+              {done && sets.length === 0 && !noScore && (
                 <Typography sx={{ width: 28, textAlign: "center", fontWeight: 900, fontVariantNumeric: "tabular-nums" }}>{r.setsWon}</Typography>
               )}
               {live && r.live !== undefined && (
-                <Typography sx={{ width: 28, textAlign: "center", fontWeight: 900, color: "error.main", fontVariantNumeric: "tabular-nums" }}>{r.live}</Typography>
+                <Typography data-testid="live-points" sx={{ width: big ? 52 : 28, textAlign: "center", fontWeight: 900, fontSize: big ? "2rem" : undefined, lineHeight: 1.1, color: "error.main", fontVariantNumeric: "tabular-nums" }}>{r.live}</Typography>
               )}
             </Stack>
           );
@@ -163,6 +185,8 @@ export default function TournamentDetailPage({ params }: { params: { id: string 
   const [filter, setFilter] = useState<"all" | "live" | "upcoming" | "done">("all");
   const [category, setCategory] = useState<string>("");
   const [toast, setToast] = useState("");
+  // the time of the newest scores shown, so an answer that arrives late never puts older ones back
+  const scoresAt = useRef(0);
 
   const load = useCallback(async () => {
     try {
@@ -181,13 +205,37 @@ export default function TournamentDetailPage({ params }: { params: { id: string 
     load();
   }, [load]);
 
-  // Refresh scores every 20 s while any match is live
+  // Only the matches (status, sets, the points of the set in play, winners): a small answer that
+  // everyone watching shares. A failed refresh leaves what is on the screen.
+  const refreshScores = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/tournaments/${params.id}/live`, { cache: "no-store" });
+      const data = await res.json();
+      if (!data?.success || !Array.isArray(data.matches) || data.at < scoresAt.current) return;
+      scoresAt.current = data.at;
+      setMatches(data.matches);
+    } catch {
+      /* offline for a moment: the next round tries again */
+    }
+  }, [params.id]);
+
+  // The page keeps itself up to date while there is something left to play: every few seconds
+  // while a match is live, and now and then otherwise so that a match shows up when it starts.
+  // Nothing is asked while the page is in the background; coming back to it refreshes at once.
   const anyLive = matches.some((m) => m.status === "live");
+  const anyToPlay = matches.some((m) => m.status === "live" || m.status === "scheduled");
   useEffect(() => {
-    if (!anyLive) return;
-    const id = setInterval(load, 20000);
-    return () => clearInterval(id);
-  }, [anyLive, load]);
+    if (!anyToPlay) return;
+    const tick = () => {
+      if (document.visibilityState === "visible") refreshScores();
+    };
+    const id = setInterval(tick, anyLive ? LIVE_REFRESH_MS : IDLE_REFRESH_MS);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [anyLive, anyToPlay, refreshScores]);
 
   const categories = useMemo(() => Array.from(new Set(matches.map((m) => m.category).filter(Boolean))) as string[], [matches]);
   useEffect(() => {
@@ -251,10 +299,15 @@ export default function TournamentDetailPage({ params }: { params: { id: string 
   const knockoutMatches = matches.filter(inCategory).filter((m) => m.stage !== "league");
   const hasLeague = leagueMatches.length > 0;
   const leagueTeams = new Set(leagueMatches.flatMap((m) => [m.player1Name, m.player2Name])).size;
-  // knockout champion, or the league winner when the competition is league-only
-  const champion =
-    matches.find((m) => m.round === "Final" && m.status === "completed")?.winnerName ||
-    (hasLeague && knockoutMatches.length === 0 && leagueFinished(leagueMatches) ? leagueTable(leagueMatches, sportRules(tournament.sport).points)[0]?.name : undefined);
+  const setsSport = sportRules(tournament.sport).scoring === "sets";
+  const liveNow = matches.filter((m) => m.status === "live").sort((a, b) => a.matchNumber - b.matchNumber);
+  // Whoever won a Final is the winner of those fixtures (one per category drawn); a league-only
+  // competition has the top of its table once every match is played
+  const winners = categoryWinners(matches);
+  const leagueChampion =
+    winners.length === 0 && hasLeague && knockoutMatches.length === 0 && leagueFinished(leagueMatches)
+      ? leagueTable(leagueMatches, sportRules(tournament.sport).points)[0]?.name
+      : undefined;
 
   return (
     <Box sx={{ bgcolor: "#f6f8fb", minHeight: "100vh", pb: 6 }}>
@@ -270,9 +323,11 @@ export default function TournamentDetailPage({ params }: { params: { id: string 
             </IconButton>
           </Stack>
           <Stack direction="row" spacing={1} sx={{ mb: 1.5, flexWrap: "wrap", rowGap: 1 }}>
-            {tournament.status && (
+            {anyLive ? (
+              <Chip size="small" label="LIVE" color="error" sx={{ fontWeight: 800 }} data-testid="status-live" />
+            ) : tournament.status ? (
               <Chip size="small" label={tournament.status.toUpperCase()} color={STATUS_COLOR[tournament.status] || "default"} sx={{ fontWeight: 800 }} />
-            )}
+            ) : null}
             {tournament.sport && <Chip size="small" icon={theme.icon as any} label={tournament.sport} sx={{ bgcolor: "rgba(255,255,255,0.2)", color: "#fff", "& .MuiChip-icon": { color: "#fff" } }} />}
             {tournament.type && <Chip size="small" label={tournament.type} sx={{ bgcolor: "rgba(255,255,255,0.2)", color: "#fff" }} />}
           </Stack>
@@ -300,9 +355,14 @@ export default function TournamentDetailPage({ params }: { params: { id: string 
               <Typography variant="body2">{players.length} teams · {done}/{matches.length} matches played</Typography>
             </Stack>
           </Stack>
-          {champion && (
-            <Chip icon={<EmojiEvents sx={{ color: "#f9a825 !important" }} />} label={`Champion: ${champion}`} sx={{ mt: 2, bgcolor: "#fff", color: "#111", fontWeight: 800 }} />
-          )}
+          {(winners.length === 1 && categories.length <= 1) || leagueChampion ? (
+            <Chip
+              data-testid="winner-chip"
+              icon={<EmojiEvents sx={{ color: "#f9a825 !important" }} />}
+              label={`Winner: ${leagueChampion || team(winners[0].winner, winners[0].winnerPartner)}`}
+              sx={{ mt: 2, bgcolor: "#fff", color: "#111", fontWeight: 800 }}
+            />
+          ) : null}
           {tournament.status === "upcoming" && (
             <Button
               component={Link}
@@ -332,6 +392,49 @@ export default function TournamentDetailPage({ params }: { params: { id: string 
       <Container maxWidth="md" sx={{ pt: 2 }}>
         {tournament.description && tab === "matches" && (
           <Typography color="text.secondary" sx={{ mb: 2 }}>{tournament.description}</Typography>
+        )}
+
+        {liveNow.length > 0 && tab === "matches" && (
+          <Box sx={{ mb: 2.5 }} data-testid="live-now">
+            <Stack direction="row" alignItems="baseline" justifyContent="space-between" sx={{ mb: 1 }}>
+              <Typography sx={{ fontWeight: 900, textTransform: "uppercase", letterSpacing: 1, fontSize: 13, color: "error.main" }}>
+                ● Live now · {liveNow.length}
+              </Typography>
+              <Typography variant="caption" color="text.secondary">Scores update by themselves</Typography>
+            </Stack>
+            <Grid container spacing={1.25}>
+              {liveNow.map((m) => (
+                <Grid item xs={12} sm={6} key={m._id}>
+                  <MatchRow m={m} setsSport={setsSport} big />
+                </Grid>
+              ))}
+            </Grid>
+          </Box>
+        )}
+
+        {winners.length > 0 && (categories.length > 1 || winners.length > 1) && tab !== "teams" && (
+          <Card variant="outlined" sx={{ borderRadius: 3, mb: 2, px: 1.5, py: 1.25 }} data-testid="winners">
+            <Typography sx={{ fontWeight: 900, textTransform: "uppercase", letterSpacing: 1, fontSize: 13, color: "text.secondary", mb: 0.5 }}>
+              <EmojiEvents sx={{ fontSize: 16, color: "#f9a825", mr: 0.5, verticalAlign: "-3px" }} />
+              Winners
+            </Typography>
+            <Grid container columnSpacing={2}>
+              {winners.map((w) => (
+                <Grid item xs={12} sm={6} key={w.category} data-testid="winner-row">
+                  <Box sx={{ py: 0.6, borderTop: 1, borderColor: "divider" }}>
+                    <Typography variant="caption" color="text.secondary" component="div" noWrap>{w.category || "Final"}</Typography>
+                    <Typography fontWeight={800} noWrap>
+                      {team(w.winner, w.winnerPartner)}
+                      {clubOf(w.winner, w.winnerPartner) && <Typography component="span" variant="caption" color="text.secondary"> · {clubOf(w.winner, w.winnerPartner)}</Typography>}
+                    </Typography>
+                    {w.runnerUp && w.runnerUp !== "TBD" && (
+                      <Typography variant="caption" color="text.secondary" component="div" noWrap>Runner-up: {team(w.runnerUp, w.runnerUpPartner)}</Typography>
+                    )}
+                  </Box>
+                </Grid>
+              ))}
+            </Grid>
+          </Card>
         )}
 
         {categories.length > 1 && tab !== "teams" && (
@@ -368,7 +471,7 @@ export default function TournamentDetailPage({ params }: { params: { id: string 
                     <Grid container spacing={1.25}>
                       {g.items.map((m) => (
                         <Grid item xs={12} sm={6} key={m._id}>
-                          <MatchRow m={m} />
+                          <MatchRow m={m} setsSport={setsSport} />
                         </Grid>
                       ))}
                     </Grid>
