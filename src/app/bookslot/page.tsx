@@ -41,6 +41,7 @@ import {
 } from "@mui/icons-material";
 import UpiPaymentDialog from "../components/UpiPaymentDialog";
 import { useSiteSettings } from "../hooks/useSiteSettings";
+import { bookingDiscount } from "../lib/bookingPayment";
 import { bookingRuleError, calculateBookingPrice, courtPriceLabel, DECORATION_KEY, extraFor, getCourt, type BlockedHours } from "../lib/pricing";
 import { buildTimeline, currentBookingDay, durationRule, durationText, expandRun, isNextDay, pastSlotCount, runOf } from "../lib/bookingSlots";
 import SlotPicker from "../components/booking/SlotPicker";
@@ -263,20 +264,28 @@ interface BookingMessageDetails {
   slotText: string;
   dateText: string;
   timeText: string;
+  /** what the customer pays: a discount is already taken off */
   amount: number;
+  /** the discount given on this booking, when there is one */
+  discount?: number;
   /** one line per court when several courts were booked together, e.g. "S1: 6:00 PM - 7:00 PM" */
   courtTimes?: string[];
   /** decoration with a function: its part of the amount (0 = asked for, price not agreed yet) */
   decoration?: number;
 }
 
-// Advance received is keyed in by the admin; the balance is worked out here.
+// Advance received is keyed in by the admin; the balance is worked out here. A discount given on
+// the booking is shown with the amount it was taken from.
 const composeBookingMessage = (d: BookingMessageDetails, advance: number) => {
   const paid = Math.min(Math.max(0, Math.round(advance || 0)), d.amount);
+  const discount = Math.max(0, Math.round(d.discount || 0));
+  const amountLines = discount > 0
+    ? `• Amount: *₹${d.amount + discount}*\n• Discount: *₹${discount}*\n• To pay: *₹${d.amount}*`
+    : `• Amount: *₹${d.amount}*`;
   const paymentLines =
     paid > 0
-      ? `• Amount: *₹${d.amount}*\n• Advance received: *₹${paid}*\n• Balance to pay: *₹${d.amount - paid}*`
-      : `• Amount: *₹${d.amount}*`;
+      ? `${amountLines}\n• Advance received: *₹${paid}*\n• Balance to pay: *₹${d.amount - paid}*`
+      : amountLines;
   const timeLines = d.courtTimes?.length
     ? `• Courts:\n${d.courtTimes.map((t) => `   - *${t}*`).join('\n')}`
     : `• Time: *${d.timeText}*`;
@@ -341,6 +350,9 @@ export default function BookSlot() {
   // Advance (₹) received at the desk; admins key it in and the message shows the balance
   const [advanceAmount, setAdvanceAmount] = useState<string>('');
   const advanceValue = Math.max(0, parseInt(advanceAmount, 10) || 0);
+  // Discount (₹) the owner gives on this booking: taken off the total, kept on the booking and
+  // shown in the message
+  const [discountAmount, setDiscountAmount] = useState<string>('');
   const whatsAppMessage = useMemo(
     () => (whatsAppShare.details ? composeBookingMessage(whatsAppShare.details, advanceValue) : ''),
     [whatsAppShare.details, advanceValue]
@@ -543,6 +555,9 @@ export default function BookSlot() {
     if (baseSlotPrice === null) return null;
     return baseSlotPrice + addOns;
   }, [baseSlotPrice, addOns, editableAmount]);
+  // The owner's discount comes off that total; `payable` is what the customer pays
+  const discountValue = isAdminUser ? bookingDiscount(discountAmount, totalPrice ?? 0) : 0;
+  const payable = totalPrice === null ? null : totalPrice - discountValue;
 
   // ----- start + length picker -----
   // The booking day runs from 5 AM on the chosen date to 5 AM the next morning. The picker's run
@@ -966,6 +981,7 @@ export default function BookSlot() {
             lines: courtLines.map((l) => ({ court: l.court, timeSlots: l.same, nextDayTimeSlots: l.next })),
             customerInfo,
             totalPrice: isAdminUser ? totalPrice : undefined,
+            discount: discountValue > 0 ? discountValue : undefined,
           }),
         });
         const result = await response.json();
@@ -988,6 +1004,7 @@ export default function BookSlot() {
             dateText: format(validSelectedDate, 'd MMM yyyy (EEEE)'),
             timeText: courtTimes.join('; '),
             amount,
+            discount: Number(result.group?.discount || 0) || undefined,
             courtTimes: courtLines.length > 1 ? courtTimes : undefined,
           },
         });
@@ -1008,6 +1025,7 @@ export default function BookSlot() {
         setSelectedTimeSlots([]);
         setSelectedNextDayTimeSlots([]);
         setEditableAmount(null);
+        setDiscountAmount('');
         setCustomerInfo({ name: '', email: '', phone: '', eventType: '', specialRequirements: '' });
       } catch (error) {
         console.error('Booking error:', error);
@@ -1032,6 +1050,8 @@ export default function BookSlot() {
       people: selectedCourtPrice?.perPerson ? people : undefined,
       // Only honoured for admins (manual override); customers are priced by the server
       totalPrice: isAdminUser ? totalPrice : undefined,
+      // the owner's discount: taken off the total by the server
+      discount: discountValue > 0 ? discountValue : undefined,
     };
 
     if (bookingBreakdown.secondaryDate && bookingBreakdown.secondarySlots.length > 0) {
@@ -1072,6 +1092,7 @@ export default function BookSlot() {
           dateText,
           timeText,
           amount,
+          discount: Number(booking.discount || 0) || undefined,
           decoration: booking.decoration ? Number(booking.decorationAmount || 0) : undefined,
         },
       });
@@ -1094,6 +1115,7 @@ export default function BookSlot() {
       setSelectedNextDayTimeSlots([]);
       resetAddOns();
       setEditableAmount(null);
+      setDiscountAmount('');
       setCustomerInfo({ name: '', email: '', phone: '', eventType: '', specialRequirements: '' });
     } catch (error) {
       console.error('Booking error:', error);
@@ -1621,6 +1643,7 @@ export default function BookSlot() {
                               }
                               setEditableAmount(null);
                               setTotalInput(null);
+                              setDiscountAmount('');
                               resetAddOns();
                               setBookingDialogOpen(true);
                             }}
@@ -1875,7 +1898,8 @@ export default function BookSlot() {
 
               {/* Admins may override the amount (e.g. negotiated rate) */}
               {isAdminUser ? (
-              <Box sx={{ mt: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
+              <>
+              <Box sx={{ mt: 1.5, display: 'flex', alignItems: 'flex-start', gap: 1, flexWrap: 'wrap' }}>
                 <TextField
                   label="Total Amount (₹)"
                   type="number"
@@ -1889,8 +1913,22 @@ export default function BookSlot() {
                   }}
                   onBlur={() => setTotalInput(null)}
                   helperText="Change it to the price agreed with the customer"
-                  sx={{ flex: 1 }}
+                  sx={{ flex: '1 1 150px' }}
                   inputProps={{ min: 0, inputMode: 'numeric', 'aria-label': 'Total Amount' }}
+                />
+                <TextField
+                  label="Discount (₹)"
+                  type="number"
+                  size="small"
+                  value={discountAmount}
+                  onChange={(e) => setDiscountAmount(e.target.value)}
+                  helperText={
+                    discountValue > 0
+                      ? `To pay ₹${(payable ?? 0).toLocaleString()}`
+                      : 'Optional: taken off the total'
+                  }
+                  sx={{ flex: '1 1 150px' }}
+                  inputProps={{ min: 0, max: totalPrice ?? undefined, inputMode: 'numeric', 'aria-label': 'Discount' }}
                 />
                 <TextField
                   label="Advance received (₹)"
@@ -1900,13 +1938,19 @@ export default function BookSlot() {
                   onChange={(e) => setAdvanceAmount(e.target.value)}
                   helperText={
                     advanceValue > 0
-                      ? `Balance ₹${Math.max(0, (totalPrice ?? 0) - advanceValue).toLocaleString()}`
+                      ? `Balance ₹${Math.max(0, (payable ?? 0) - advanceValue).toLocaleString()}`
                       : 'Optional'
                   }
-                  sx={{ flex: 1 }}
-                  inputProps={{ min: 0, max: totalPrice ?? undefined }}
+                  sx={{ flex: '1 1 150px' }}
+                  inputProps={{ min: 0, max: payable ?? undefined }}
                 />
               </Box>
+              {discountValue > 0 && (
+                <Typography variant="subtitle2" sx={{ mt: 1 }} data-testid="to-pay">
+                  ₹{(totalPrice ?? 0).toLocaleString()} − discount ₹{discountValue.toLocaleString()} = <strong>₹{(payable ?? 0).toLocaleString()} to pay</strong>
+                </Typography>
+              )}
+              </>
               ) : (
                 <Typography variant="h6" sx={{ mt: 1.5 }}>Total: ₹{totalPrice?.toLocaleString() ?? '-'}</Typography>
               )}
@@ -1950,8 +1994,10 @@ export default function BookSlot() {
                 inputProps={{ min: 0, max: whatsAppShare.details.amount }}
                 sx={{ width: 200 }}
               />
-              <Typography variant="body2">
-                Amount ₹{whatsAppShare.details.amount.toLocaleString()} ·{' '}
+              <Typography variant="body2" data-testid="share-amounts">
+                {whatsAppShare.details.discount
+                  ? `Amount ₹${(whatsAppShare.details.amount + whatsAppShare.details.discount).toLocaleString()} · Discount ₹${whatsAppShare.details.discount.toLocaleString()} · To pay ₹${whatsAppShare.details.amount.toLocaleString()}`
+                  : `Amount ₹${whatsAppShare.details.amount.toLocaleString()}`} ·{' '}
                 <strong>
                   Balance ₹{Math.max(0, whatsAppShare.details.amount - Math.min(advanceValue, whatsAppShare.details.amount)).toLocaleString()}
                 </strong>

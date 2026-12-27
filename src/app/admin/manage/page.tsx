@@ -4,7 +4,7 @@ import { useSiteSettings } from "../../hooks/useSiteSettings";
 import { calculateMembershipPrice, CLASS_SPORTS, DECORATION_KEY, EVENTS_SPORT, extraFor, MEMBER_SPORTS, programFor, programMonthlyFee, programLabel, feeCategoryLabel } from "../../lib/pricing";
 import { ASSIGNABLE_ROLES, isStaff, ROLE_LABELS } from "../../lib/roles";
 import { ageSummary, categoryMismatch, champTypeForDob, todayIST } from "../../lib/age";
-import React, { useState, useEffect, useCallback, useMemo, memo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef, memo } from "react";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import {
@@ -75,6 +75,13 @@ const formatSafeDate = (dateString: string | undefined | null, formatPattern: st
 };
 
 // Format date for <input type="date"> using local timezone (avoids UTC day shift)
+// "2026-12-26" → "26 Dec 2026"
+const ymdLabel = (ymd: string) => {
+  const [y, m, d] = String(ymd || '').split('-').map(Number);
+  if (!y || !m || !d) return ymd;
+  return `${d} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1]} ${y}`;
+};
+
 const formatDateForInput = (dateString: string | undefined | null): string => {
   if (!dateString) return '';
   const date = new Date(dateString);
@@ -165,6 +172,7 @@ interface Booking {
   specialRequirements?: string;
   decoration?: boolean;
   decorationAmount?: number;
+  discount?: number; // a discount the owner gave; totalAmount is what is paid after it
   notes?: string;
   updatedAt?: string;
   nextDayDate?: string;
@@ -263,6 +271,14 @@ export default function AdminDashboard() {
   const [editUserDialogOpen, setEditUserDialogOpen] = useState(false);
   // A refused save is shown inside the edit dialog (the page alert sits behind it)
   const [editUserError, setEditUserError] = useState('');
+  // The payment recorded for the member being edited (latest paid period, while it runs or was
+  // paid this month) and what the owner wants done with it in this save: '' = not chosen yet,
+  // 'keep', 'amount' (it becomes the Subscription Amount typed here) or 'remove' (never paid).
+  const [recordedFee, setRecordedFee] = useState<{ id: string; amount: number; paidOn: string | null; startDate: string; endDate: string; receivedBy: string } | null>(null);
+  const [feeChoice, setFeeChoice] = useState<'' | 'keep' | 'amount' | 'remove'>('');
+  // true once the owner has typed in the Subscription Amount box (the box also refills by itself)
+  const [amountTyped, setAmountTyped] = useState(false);
+  const recordedFeeRef = useRef<HTMLDivElement | null>(null);
   const [savingUser, setSavingUser] = useState(false);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   
@@ -285,6 +301,8 @@ export default function AdminDashboard() {
     specialRequirements: '',
     decoration: false,
     decorationAmount: '', // as typed; part of the total
+    discount: '', // as typed; already taken off the total
+    discountApplied: 0, // the discount the Total Amount shown has had taken off
     notes: '',
     cancellationReason: '',
     isCancelling: false
@@ -318,6 +336,19 @@ export default function AdminDashboard() {
     setBookingStartDateFilter(day);
     setBookingEndDateFilter(day);
   }, []);
+
+  // A link from the Money page for a member who is no longer subscribed:
+  // /admin/manage?member=S26118 opens the Users tab on that member (their recorded payment is
+  // changed in Users → edit). Read once, when the owner's session is there.
+  const memberLinkRead = useRef(false);
+  useEffect(() => {
+    if (!isAdmin || memberLinkRead.current) return;
+    memberLinkRead.current = true;
+    const who = (new URLSearchParams(window.location.search).get('member') || '').trim().slice(0, 60);
+    if (!who) return;
+    setTabValue(1);
+    setUserSearchTerm(who);
+  }, [isAdmin]);
 
   // The bookings the table shows: sport, day, date range and alerts filters together
   const filteredBookings = useMemo(() => {
@@ -657,7 +688,39 @@ export default function AdminDashboard() {
     
     setEditUserError('');
     setEditUserDialogOpen(true);
+
+    // the owner sees the payment recorded for this member, so an edit can change or remove it
+    setRecordedFee(null);
+    setFeeChoice('');
+    setAmountTyped(false);
+    if (isAdmin) {
+      fetch(`/api/admin/users/${user._id}`)
+        .then((res) => res.json())
+        .then((data) => {
+          if (data?.success && String(data.user?._id) === String(user._id)) setRecordedFee(data.recordedFee || null);
+        })
+        .catch(() => {});
+    }
   };
+
+  // What can be asked about the recorded payment in this edit, and whether it must be answered
+  const feeQuestion = (() => {
+    if (!isAdmin || !recordedFee || !selectedUser) return { offerAmount: false, offerRemove: false, needed: false, choice: '' as const, amount: 0 };
+    const yes = (v: unknown) => String(v || '').toLowerCase() === 'yes';
+    const amount = Math.max(0, Number(editUserFormData.subscriptionAmount) || 0);
+    const unsubscribed = !yes(editUserFormData.subscribed);
+    const notPaid = ['pending', 'failed'].includes(editUserFormData.paymentStatus);
+    const amountChanged = amountTyped && amount !== recordedFee.amount;
+    const offerAmount = amountChanged && amount > 0;
+    const offerRemove = unsubscribed || notPaid || (amountChanged && amount === 0);
+    // it has to be answered when this edit itself says "not subscribed", "not paid" or a new amount
+    const needed =
+      amountChanged ||
+      (unsubscribed && yes(selectedUser.subscribed)) ||
+      (notPaid && selectedUser.paymentStatus === 'completed');
+    const choice = feeChoice === 'keep' || (feeChoice === 'amount' && offerAmount) || (feeChoice === 'remove' && offerRemove) ? feeChoice : ('' as const);
+    return { offerAmount, offerRemove, needed, choice, amount };
+  })();
 
     const handleUserUpdate = async () => {
     if (!selectedUser || savingUser) return;
@@ -691,6 +754,13 @@ export default function AdminDashboard() {
         });
         setEditUserError("Please provide a valid and available ChampID before saving");
         setTimeout(() => setAlert(null), 5000);
+        return;
+      }
+
+      // The owner says what happens to the payment recorded for this member before it is saved
+      if (feeQuestion.needed && !feeQuestion.choice && recordedFee) {
+        setEditUserError(`Choose what should happen to the ₹${recordedFee.amount.toLocaleString('en-IN')} payment recorded for this member (under Subscription Amount).`);
+        recordedFeeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         return;
       }
 
@@ -773,6 +843,10 @@ export default function AdminDashboard() {
           gracePeriodDays: editUserFormData.gracePeriodDays,
           // Include nextDueDate if provided
           ...(editUserFormData.nextDueDate && editUserFormData.nextDueDate !== '' && { nextDueDate: editUserFormData.nextDueDate }),
+          // the recorded payment: changed to the amount above, or removed because it was never paid
+          ...(recordedFee && (feeQuestion.choice === 'amount' || feeQuestion.choice === 'remove') && {
+            recordedFee: { id: recordedFee.id, action: feeQuestion.choice },
+          }),
         }),
       });
 
@@ -800,7 +874,11 @@ export default function AdminDashboard() {
         await fetchData();
         setAlert({ 
           type: 'success', 
-          message: 'User updated successfully!' 
+          message: data.recordedFee === 'removed'
+            ? `User updated. The ₹${(recordedFee?.amount || 0).toLocaleString('en-IN')} payment was removed, so Money no longer counts it.`
+            : data.recordedFee === 'changed'
+              ? `User updated. The recorded payment is now ₹${feeQuestion.amount.toLocaleString('en-IN')}, in Money too.`
+              : 'User updated successfully!' 
         });
         setEditUserDialogOpen(false);
         setSelectedUser(null);
@@ -1004,6 +1082,8 @@ export default function AdminDashboard() {
       specialRequirements: booking.specialRequirements || '',
       decoration: Boolean(booking.decoration),
       decorationAmount: booking.decoration && booking.decorationAmount ? String(booking.decorationAmount) : '',
+      discount: booking.discount ? String(booking.discount) : '',
+      discountApplied: Math.max(0, Number(booking.discount) || 0),
       notes: booking.notes || '',
       cancellationReason: '',
       isCancelling: false
@@ -1048,6 +1128,19 @@ export default function AdminDashboard() {
     });
   };
 
+  // A discount comes off the total: typing one lowers the Total Amount by the same rupees, and
+  // taking it away puts them back. It can never be more than the amount it is taken from.
+  const setEditDiscount = (value: string) => {
+    setEditBookingError('');
+    setEditForm(prev => {
+      const total = Number(prev.totalAmount);
+      if (prev.totalAmount.trim() === '' || !Number.isFinite(total)) return { ...prev, discount: value };
+      const full = Math.max(0, total) + prev.discountApplied;
+      const applied = Math.min(full, Math.max(0, Math.round(Number(value) || 0)));
+      return { ...prev, discount: value, discountApplied: applied, totalAmount: String(full - applied) };
+    });
+  };
+
   const handleSaveBooking = async () => {
     if (!editingBooking || savingBooking) return;
     setEditBookingError('');
@@ -1062,6 +1155,15 @@ export default function AdminDashboard() {
       const decoration = Number(editForm.decorationAmount);
       if (isEvent && editForm.decoration && editForm.decorationAmount.trim() !== '' && (!Number.isFinite(decoration) || decoration < 0)) {
         setEditBookingError('Enter the decoration amount as a number, 0 or more');
+        return;
+      }
+      const discount = Number(editForm.discount);
+      if (editForm.discount.trim() !== '' && (!Number.isFinite(discount) || discount < 0)) {
+        setEditBookingError('Enter the discount as a number, 0 or more');
+        return;
+      }
+      if (editForm.discount.trim() !== '' && Math.round(discount) > editForm.discountApplied) {
+        setEditBookingError(`The discount can't be more than the amount (₹${(amount + editForm.discountApplied).toLocaleString('en-IN')})`);
         return;
       }
     }
@@ -1087,6 +1189,8 @@ export default function AdminDashboard() {
         }),
         ...(isAdmin && {
           totalAmount: Number(editForm.totalAmount),
+          // the Total Amount above is what is paid after this discount (0 = none)
+          discount: editForm.discount.trim() === '' ? 0 : Math.round(Number(editForm.discount)),
           paymentStatus: editForm.paymentStatus || editingBooking.paymentStatus || 'pending',
           paymentMethod: editForm.paymentMethod,
           receivedBy: editForm.receivedBy,
@@ -1630,6 +1734,11 @@ export default function AdminDashboard() {
                             {booking.decorationAmount ? `incl. decoration ₹${booking.decorationAmount}` : 'decoration: amount not set'}
                           </Typography>
                         )}
+                        {booking.discount ? (
+                          <Typography variant="caption" color="text.secondary" display="block" sx={{ whiteSpace: 'nowrap' }} data-testid="discount-detail">
+                            after ₹{booking.discount} discount
+                          </Typography>
+                        ) : null}
                         {/* who took the money of a paid booking */}
                         {isPaidBooking(booking.paymentStatus) && booking.receivedBy && (
                           <Typography variant="caption" color="text.secondary" display="block" sx={{ whiteSpace: 'nowrap' }}>
@@ -2682,14 +2791,64 @@ export default function AdminDashboard() {
                   type="number"
                   label="Subscription Amount (₹)"
                   value={editUserFormData.subscriptionAmount}
-                  onChange={(e) => setEditUserFormData(prev => ({ ...prev, subscriptionAmount: Number(e.target.value) }))}
-                  inputProps={{ min: 0 }}
+                  onChange={(e) => { setAmountTyped(true); setEditUserFormData(prev => ({ ...prev, subscriptionAmount: Number(e.target.value) })); }}
+                  inputProps={{ min: 0, 'aria-label': 'Subscription Amount' }}
                 />
                 <Typography variant="caption" color="text.secondary" sx={{ mt: 1, display: 'block' }}>
                   {feeCategoryLabel(editUserFormData.champType, editUserFormData.gender)} fees: {siteSettings.membership.programs.map((p) => `${programLabel(p, editUserFormData.champType)} ₹${programMonthlyFee(p, editUserFormData.champType, editUserFormData.gender)}`).join(" · ")} per month — special rates are set on the fee board.
                 </Typography>
               </Grid>
               
+              {/* The payment recorded for this member: what Money counts. The owner can change it
+                  to the amount typed above, or remove it when the member has not paid. */}
+              {isAdmin && recordedFee && (
+                <Grid item xs={12}>
+                  <Box
+                    ref={recordedFeeRef}
+                    data-testid="recorded-fee"
+                    sx={{ p: 1.5, borderRadius: 1, border: '1px solid', borderColor: feeQuestion.needed && !feeQuestion.choice ? 'warning.main' : 'divider', bgcolor: 'grey.50' }}
+                  >
+                    <Typography variant="subtitle2">Fee recorded as paid</Typography>
+                    <Typography variant="body2" data-testid="recorded-fee-line">
+                      ₹{recordedFee.amount.toLocaleString('en-IN')}
+                      {recordedFee.paidOn ? ` received on ${ymdLabel(recordedFee.paidOn)}` : ''}
+                      {recordedFee.receivedBy ? ` by ${recordedFee.receivedBy}` : ''}, for {ymdLabel(recordedFee.startDate)} to {ymdLabel(recordedFee.endDate)}. The Money page counts this.
+                    </Typography>
+                    {(feeQuestion.offerAmount || feeQuestion.offerRemove) && (
+                      <FormControl sx={{ mt: 1 }}>
+                        <Typography variant="body2" fontWeight={600}>
+                          What should happen to this payment?{feeQuestion.needed ? ' (choose one)' : ''}
+                        </Typography>
+                        <RadioGroup
+                          value={feeQuestion.choice}
+                          onChange={(e) => { setEditUserError(''); setFeeChoice(e.target.value as any); }}
+                        >
+                          <FormControlLabel
+                            value="keep"
+                            control={<Radio size="small" inputProps={{ 'aria-label': 'Keep the payment' }} />}
+                            label={`Keep it: ₹${recordedFee.amount.toLocaleString('en-IN')} was paid`}
+                          />
+                          {feeQuestion.offerAmount && (
+                            <FormControlLabel
+                              value="amount"
+                              control={<Radio size="small" inputProps={{ 'aria-label': 'Change the payment amount' }} />}
+                              label={`Change it to ₹${feeQuestion.amount.toLocaleString('en-IN')} (Money will show ₹${feeQuestion.amount.toLocaleString('en-IN')})`}
+                            />
+                          )}
+                          {feeQuestion.offerRemove && (
+                            <FormControlLabel
+                              value="remove"
+                              control={<Radio size="small" inputProps={{ 'aria-label': 'Remove the payment' }} />}
+                              label="Not paid: remove it from Money"
+                            />
+                          )}
+                        </RadioGroup>
+                      </FormControl>
+                    )}
+                  </Box>
+                </Grid>
+              )}
+
               {/* Payment Method */}
               <Grid item xs={12} sm={6}>
                 <FormControl fullWidth>
@@ -3059,10 +3218,25 @@ export default function AdminDashboard() {
                 label="Total Amount (₹)"
                 value={editForm.totalAmount}
                 onChange={(e) => { setEditBookingError(''); setEditForm(prev => ({ ...prev, totalAmount: e.target.value })); }}
-                helperText={editForm.sport === EVENTS_SPORT && editForm.decoration
-                  ? 'Everything the customer pays, decoration included'
-                  : 'Change it to the price agreed with the customer'}
+                helperText={editForm.discountApplied > 0
+                  ? `What the customer pays: ₹${((Number(editForm.totalAmount) || 0) + editForm.discountApplied).toLocaleString('en-IN')} less the ₹${editForm.discountApplied.toLocaleString('en-IN')} discount`
+                  : editForm.sport === EVENTS_SPORT && editForm.decoration
+                    ? 'Everything the customer pays, decoration included'
+                    : 'Change it to the price agreed with the customer'}
                 inputProps={{ min: 0, inputMode: 'numeric', 'aria-label': 'Total Amount' }}
+              />
+            </Grid>
+            )}
+            {isAdmin && (
+            <Grid item xs={12} md={6}>
+              <TextField
+                fullWidth
+                type="number"
+                label="Discount (₹)"
+                value={editForm.discount}
+                onChange={(e) => setEditDiscount(e.target.value)}
+                helperText="Taken off the Total Amount: giving or changing a discount changes the total by the same amount"
+                inputProps={{ min: 0, inputMode: 'numeric', 'aria-label': 'Discount' }}
               />
             </Grid>
             )}

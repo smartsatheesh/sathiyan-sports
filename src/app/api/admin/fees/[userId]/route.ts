@@ -3,8 +3,7 @@ import mongoose from 'mongoose';
 import { connectToMongoose } from '@/app/server/mongodb';
 import User from '@/app/models/User';
 import Subscription from '@/app/models/Subscription';
-import { editFeePeriod, getMemberHistory, setMemberFee } from '@/app/lib/fees.server';
-import { syncUserFeeStatus } from '@/app/lib/feeStatus.server';
+import { editFeePeriod, getMemberHistory, removeFeePeriod, setMemberFee } from '@/app/lib/fees.server';
 import { PaymentError } from '@/app/lib/payments.server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/authConfig';
@@ -104,9 +103,8 @@ export async function POST(request: NextRequest, { params }: { params: { userId:
   }
 
   if (action === 'deletePeriod' && mongoose.isValidObjectId(subscriptionId)) {
-    const removed = await (Subscription.findOneAndDelete as any)({ _id: subscriptionId, userId: params.userId });
+    const removed = await removeFeePeriod(params.userId, subscriptionId);
     if (!removed) return NextResponse.json({ success: false, error: 'Period not found' }, { status: 404 });
-    await syncUserFeeStatus(params.userId);
     return NextResponse.json({ success: true });
   }
 

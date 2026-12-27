@@ -50,6 +50,7 @@ interface Booking {
   date: string;
   timeSlots: string[];
   totalAmount: number;
+  discount?: number; // a discount given on the booking; totalAmount is what is paid after it
   paymentStatus: string;
   bookingStatus: string;
   createdAt: string;
@@ -696,6 +697,11 @@ export default function MyBookingsPage() {
                   <Typography variant="h6" color="primary">
                     ₹{selectedBooking.totalAmount}
                   </Typography>
+                  {selectedBooking.discount ? (
+                    <Typography variant="caption" color="text.secondary">
+                      after a discount of ₹{selectedBooking.discount}
+                    </Typography>
+                  ) : null}
                 </Box>
                 <Box sx={{ mb: 2 }}>
                   <Typography variant="body2" color="text.secondary">

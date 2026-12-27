@@ -114,6 +114,7 @@ interface IncomeItem {
   receivedBy: string; // "" = nobody named
   paidFor?: FeeTiming; // fees: for the month it was paid in, an earlier one (late) or a later one (ahead)
   find?: string; // ChampID / play date: what finds it where it was recorded
+  offBoard?: boolean; // a fee of a member who is no longer subscribed: not on the fee board
 }
 type FeeTimingTotals = Record<FeeTiming, { total: number; count: number }>;
 
@@ -485,7 +486,10 @@ const KIND_WORD: Record<IncomeItem["kind"], string> = { fee: "Member fee", booki
 // Where a payment was recorded, and can be changed
 const recordedAt = (i: IncomeItem) =>
   i.kind === "fee"
-    ? { href: `/admin/fees?q=${encodeURIComponent(i.find || "")}`, label: "Fee board" }
+    ? i.offBoard
+      ? // not subscribed any more: the fee board does not list them, the member editor does
+        { href: `/admin/manage?member=${encodeURIComponent(i.find || "")}`, label: "Member" }
+      : { href: `/admin/fees?q=${encodeURIComponent(i.find || "")}`, label: "Fee board" }
     : i.kind === "booking"
       ? { href: `/admin/manage?bookingDate=${encodeURIComponent(i.find || "")}`, label: "Bookings" }
       : { href: `/admin/tournaments?tab=registrations&q=${encodeURIComponent(i.find || "")}`, label: "Tournaments" };

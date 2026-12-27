@@ -97,6 +97,12 @@ const bookingSchema = new mongoose.Schema({
     type: Number,
     min: 0,
   },
+  // A discount the owner gave on this booking. `totalAmount` is what the customer pays — the
+  // discount is already taken off it.
+  discount: {
+    type: Number,
+    min: 0,
+  },
   // Who took the money: a name from Settings → Money → people (as on a member fee)
   receivedBy: {
     type: String,

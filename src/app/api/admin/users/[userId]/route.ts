@@ -14,6 +14,7 @@ import { normalizeSlots } from "@/app/lib/memberSlots";
 import { getISTTodayStart } from "@/app/lib/istDate";
 import { accountReceiver } from "@/app/lib/categories";
 import { isDefaultClub } from "@/app/lib/clubs";
+import { changeFeeAmount, recordedFeeOf, removeFeePeriod } from "@/app/lib/fees.server";
 
 // Longest note the owner can keep on a member (Users → edit → Comments)
 const COMMENTS_MAX = 1000;
@@ -41,9 +42,14 @@ export async function GET(req: NextRequest, { params }: { params: { userId: stri
       );
     }
 
+    // The payment recorded for this member that an edit may also change (the owner's to see)
+    const viewer = await getServerSession(authOptions);
+    const recordedFee = isOwner(viewer?.user?.role) ? await recordedFeeOf(userId) : null;
+
     return NextResponse.json({
       success: true,
       user,
+      recordedFee,
     });
   } catch (error) {
     console.error("Error fetching user:", error);
@@ -78,7 +84,8 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
     }
 
     // Remove sensitive fields that shouldn't be updated via this endpoint
-    const { password, _id, __v, ...updateData } = body;
+    // (`recordedFee` is the owner's choice for the member's recorded payment, handled below)
+    const { password, _id, __v, recordedFee: feeChoice, ...updateData } = body;
 
     // Date of birth: a YYYY-MM-DD date, or empty to clear it (the age picks the category, lib/age.ts)
     // Training time is a set of 30-minute slots stored as ranges; keep older free text ("-") as it is
@@ -135,6 +142,30 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
         { message: "User not found", success: false },
         { status: 404 }
       );
+    }
+
+    // The payment recorded for this member (recordedFeeOf: the latest paid period, while it runs
+    // or was paid this month). Editing the member never touches it by itself — the owner says
+    // what happens to it: nothing sent = leave it, "amount" = it becomes the Subscription Amount
+    // of this save, "remove" = it was never paid and goes. Checked here, before anything is written.
+    let feeAction: null | { id: string; action: "remove" | "amount"; amount: number; by: string } = null;
+    if (feeChoice && typeof feeChoice === "object" && ["remove", "amount"].includes(feeChoice.action)) {
+      const session = await getServerSession(authOptions);
+      if (!isOwner(session?.user?.role)) {
+        return NextResponse.json({ message: "Only the owner can change a recorded payment", success: false }, { status: 403 });
+      }
+      const recorded = await recordedFeeOf(userId);
+      if (!recorded || recorded.id !== String(feeChoice.id || "")) {
+        return NextResponse.json(
+          { message: "The recorded payment has changed since this box was opened. Close it, open the member again and save once more.", success: false },
+          { status: 409 }
+        );
+      }
+      const amount = Number(updateData.subscriptionAmount);
+      if (feeChoice.action === "amount" && (updateData.subscriptionAmount === "" || updateData.subscriptionAmount == null || !Number.isFinite(amount) || amount < 0)) {
+        return NextResponse.json({ message: "Enter the Subscription Amount as a number, 0 or more", success: false }, { status: 400 });
+      }
+      feeAction = { id: recorded.id, action: feeChoice.action, amount, by: String(session?.user?.name || "").trim() };
     }
 
     // Is the sport, the plan or the court really being changed? The edit form sends every field,
@@ -810,11 +841,26 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
       }
     }
 
+    // What the owner chose for the recorded payment — done last, so nothing above can undo it
+    let recordedFeeResult: "removed" | "changed" | undefined;
+    if (feeAction?.action === "remove") {
+      const removed = await removeFeePeriod(userId, feeAction.id, { paidOnly: true });
+      if (removed) {
+        recordedFeeResult = "removed";
+        console.log(`🗑️ Recorded payment of ₹${removed.amount} removed for ${user.name} (${user.champId}) by ${feeAction.by || "the owner"}: not paid`);
+      }
+    } else if (feeAction?.action === "amount") {
+      const changed = await changeFeeAmount({ userId, subscriptionId: feeAction.id, amount: feeAction.amount, adminName: feeAction.by });
+      if (changed.before !== changed.amount) recordedFeeResult = "changed";
+    }
+    const saved = recordedFeeResult ? (await (User.findById as any)(userId).select("-password -__v")) || user : user;
+
     return NextResponse.json({
       success: true,
       message: "User updated successfully",
-      user,
+      user: saved,
       subscriptionCreated,
+      recordedFee: recordedFeeResult,
     });
   } catch (error) {
     console.error("Error updating user:", error);

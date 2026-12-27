@@ -502,6 +502,95 @@ export async function editFeePeriod(opts: {
   return sub;
 }
 
+// ----- the payment recorded for a member, as the member editor sees it -----
+
+export interface RecordedFee {
+  id: string;
+  amount: number;
+  /** the day the money came in, "YYYY-MM-DD" (India) */
+  paidOn: string | null;
+  startDate: string;
+  endDate: string;
+  receivedBy: string;
+}
+
+/**
+ * The payment an edit of the member may also change: the member's latest paid period, while it
+ * is still running or its money came in this month. Older payments are history — they stay as
+ * they are whatever is edited on the member (the fee board corrects those).
+ */
+export async function recordedFeeOf(userId: string): Promise<RecordedFee | null> {
+  if (!mongoose.isValidObjectId(userId)) return null;
+  await connectToMongoose();
+  const latest = await (Subscription.findOne as any)({ userId, paymentStatus: "Paid" })
+    .sort({ endDate: -1 })
+    .select("amount startDate endDate lastPaymentDate receivedBy")
+    .lean();
+  if (!latest) return null;
+  const today = getISTTodayStart();
+  const running = latest.endDate && new Date(latest.endDate).getTime() >= today.getTime();
+  const paidOn = latest.lastPaymentDate ? toISTDateString(latest.lastPaymentDate) : null;
+  const paidThisMonth = Boolean(paidOn) && paidOn!.slice(0, 7) === toISTDateString(today).slice(0, 7);
+  if (!running && !paidThisMonth) return null;
+  return {
+    id: String(latest._id),
+    amount: Number(latest.amount) || 0,
+    paidOn,
+    startDate: toISTDateString(latest.startDate),
+    endDate: toISTDateString(latest.endDate),
+    receivedBy: String(latest.receivedBy || ""),
+  };
+}
+
+/**
+ * Remove one period of a member: an entry made by mistake, or a fee recorded as paid that was
+ * never paid. The member's own fields follow — with no paid period left the member is "not paid
+ * yet" again, so a later edit of the member cannot bring the payment back.
+ */
+export async function removeFeePeriod(userId: string, subscriptionId: string, opts: { paidOnly?: boolean } = {}) {
+  await connectToMongoose();
+  if (!mongoose.isValidObjectId(userId) || !mongoose.isValidObjectId(subscriptionId)) return null;
+  const removed = await (Subscription.findOneAndDelete as any)({
+    _id: subscriptionId,
+    userId,
+    ...(opts.paidOnly && { paymentStatus: "Paid" }),
+  });
+  if (!removed) return null;
+  if (await latestPaidTill(userId)) await syncUserFeeStatus(userId);
+  else if (removed.paymentStatus === "Paid") {
+    await (User.findByIdAndUpdate as any)(userId, { hasActiveSubscription: false, paymentStatus: "pending" });
+  }
+  return removed;
+}
+
+/** The owner changes the amount of a recorded payment from the member editor; the audit Payment row follows. */
+export async function changeFeeAmount(opts: { userId: string; subscriptionId: string; amount: number; adminName: string }) {
+  await connectToMongoose();
+  if (!Number.isFinite(opts.amount) || opts.amount < 0) throw new PaymentError("Amount must be 0 or more");
+  if (!mongoose.isValidObjectId(opts.userId) || !mongoose.isValidObjectId(opts.subscriptionId)) throw new PaymentError("Payment not found", 404);
+  const sub = await (Subscription.findOne as any)({ _id: opts.subscriptionId, userId: opts.userId, paymentStatus: "Paid" });
+  if (!sub) throw new PaymentError("Payment not found", 404);
+  const amount = Math.round(opts.amount);
+  const before = Number(sub.amount) || 0;
+  if (before === amount) return { before, amount };
+  // a targeted update, as in editFeePeriod: older periods fail full-document validation
+  await (Subscription.updateOne as any)(
+    { _id: sub._id },
+    {
+      $set: {
+        amount,
+        notes: `${sub.notes ? `${sub.notes}. ` : ""}Amount changed from ₹${before} to ₹${amount} by ${opts.adminName || "the owner"} on ${toISTDateString(new Date())}`,
+        updatedAt: new Date(),
+        ...(!sub.subscriptionPeriodId && { subscriptionPeriodId: `legacy-${sub._id}` }),
+      },
+    }
+  );
+  await (Payment.updateMany as any)({ kind: "subscription", refId: sub._id, status: "confirmed" }, { amount });
+  const user = await (User.findById as any)(opts.userId).lean();
+  if (user) await rememberNegotiatedFee(user, await getClubSettings(clubOf(user)), sub.startDate, sub.endDate, amount);
+  return { before, amount };
+}
+
 /** Member pays online: create a pending period and attach their UPI proof. */
 export async function submitMemberFee(userId: string, months: number, rawUtr: string) {
   await connectToMongoose();

@@ -191,6 +191,11 @@ export interface IncomeItem {
   paidFor?: FeeTiming;
   /** What finds it where it was recorded: the ChampID on the fee board, the play date in Bookings */
   find?: string;
+  /**
+   * Fees only: the member is no longer subscribed, so the fee board does not list them — the
+   * payment is changed (or removed) from the member editor, Users → edit.
+   */
+  offBoard?: boolean;
 }
 
 export type FeeTiming = "current" | "earlier" | "later";
@@ -237,7 +242,7 @@ async function incomeBreakdown(start: Date, end: Date, incomeEntries: any[]): Pr
       { $match: { paymentStatus: "Paid", lastPaymentDate: { $gte: start, $lt: end } } },
       { $lookup: { from: "users", localField: "userId", foreignField: "_id", as: "member" } },
       { $unwind: { path: "$member", preserveNullAndEmptyArrays: true } },
-      { $project: { amount: 1, preferredSport: 1, receivedBy: 1, startDate: 1, endDate: 1, lastPaymentDate: 1, paymentMethod: 1, userName: 1, champId: 1, "member.name": 1, "member.champId": 1, "member.champType": 1, "member.preferredSport": 1 } },
+      { $project: { amount: 1, preferredSport: 1, receivedBy: 1, startDate: 1, endDate: 1, lastPaymentDate: 1, paymentMethod: 1, userName: 1, champId: 1, "member.name": 1, "member.champId": 1, "member.champType": 1, "member.preferredSport": 1, "member.subscribed": 1 } },
     ]),
     (Booking.aggregate as any)([
       ...paidBookingsIn(start, end),
@@ -266,6 +271,7 @@ async function incomeBreakdown(start: Date, end: Date, incomeEntries: any[]): Pr
       receivedBy: f.receivedBy || "",
       paidFor: feeTiming(f.startDate, f.lastPaymentDate),
       find: champId || name,
+      ...(f.member && !/^yes$/i.test(String(f.member.subscribed || "")) && { offBoard: true }),
     });
   }
   for (const b of bookings) {

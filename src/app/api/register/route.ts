@@ -121,7 +121,10 @@ export async function POST(req: Request) {
     const isAdmin = isOwner || (isClubAdmin(session?.user?.role) && session?.user?.club === club);
     const allowedRoles = ["customer", "coach", "admin"];
     const role = isOwner && allowedRoles.includes(body.role) ? body.role : "customer";
-    const markPaid = isAdmin && body.subscribed === "yes";
+    // A member registered at the desk is recorded as paid, as it always was — unless the desk
+    // says the fee has not been received yet (`feePaid: false`): then nothing is recorded as
+    // money and the member is listed under Due on the fee board until the payment is entered.
+    const markPaid = isAdmin && body.subscribed === "yes" && body.feePaid !== false;
 
     // Membership price comes from the club's own fees; admins may override at the desk
     const settings = await getClubSettings(club);

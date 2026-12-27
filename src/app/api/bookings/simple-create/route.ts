@@ -9,6 +9,7 @@ import { findBlockingConflicts } from '@/app/lib/bookingConflicts';
 import { getSiteSettings } from '@/app/lib/settings.server';
 import { bookingPeople, bookingRuleError, calculateBookingPrice, DECORATION_KEY, EVENTS_SPORT, extraFor, getCourt } from '@/app/lib/pricing';
 import { rememberCustomer } from '@/app/lib/customers.server';
+import { bookingDiscount, spreadAmount } from '@/app/lib/bookingPayment';
 
 function parseTimeSlots(timeSlot?: string, timeSlots?: string[]): string[] {
   if (Array.isArray(timeSlots) && timeSlots.length > 0) {
@@ -83,6 +84,8 @@ async function createGroupBooking(opts: {
   customerInfo: any;
   isAdmin: boolean;
   requestedPrice: unknown;
+  /** a discount the owner gives on the whole group; shared between the courts */
+  discount?: unknown;
   paymentReference?: string;
 }) {
   const { sport, date, customerInfo, isAdmin } = opts;
@@ -160,6 +163,10 @@ async function createGroupBooking(opts: {
       allocated += share;
     });
   }
+  // A discount is the owner's to give. It comes off the group's amount and each court keeps its share.
+  const discounts = isAdmin
+    ? spreadAmount(bookingDiscount(opts.discount, prices.reduce((a, b) => a + b, 0)), prices)
+    : prices.map(() => 0);
 
   // Work out each court's dates the same way a single booking does, then check every court
   // before saving anything, so a clash on one court leaves nothing half booked
@@ -206,7 +213,8 @@ async function createGroupBooking(opts: {
       customerName: customerInfo.name,
       customerEmail: customerInfo.email,
       customerPhone: customerInfo.phone,
-      totalAmount: prices[i],
+      totalAmount: prices[i] - discounts[i],
+      ...(discounts[i] > 0 && { discount: discounts[i] }),
       paymentStatus: 'pending',
       paymentReference: opts.paymentReference || '',
       bookingStatus: isAdmin ? 'confirmed' : 'pending',
@@ -232,6 +240,7 @@ async function createGroupBooking(opts: {
     timeSlots: b.timeSlots,
     nextDayTimeSlots: b.nextDayTimeSlots,
     totalAmount: b.totalAmount,
+    discount: b.discount,
     bookingStatus: b.bookingStatus,
     paymentStatus: b.paymentStatus,
   }));
@@ -242,7 +251,8 @@ async function createGroupBooking(opts: {
       : '✅ Booking created as pending. Courts will be blocked after admin approval.',
     group: {
       ref: groupRef,
-      totalAmount: prices.reduce((a, b) => a + b, 0),
+      totalAmount: prices.reduce((a, b) => a + b, 0) - discounts.reduce((a, b) => a + b, 0),
+      discount: discounts.reduce((a, b) => a + b, 0),
       // one UPI payment covers the whole group; the server adds up the courts
       paymentBookingId: created[0]._id,
     },
@@ -266,6 +276,7 @@ export async function POST(request: NextRequest) {
         customerInfo: body.customerInfo,
         isAdmin,
         requestedPrice: body.totalPrice,
+        discount: body.discount,
         paymentReference: body.paymentReference,
       });
     }
@@ -350,7 +361,11 @@ export async function POST(request: NextRequest) {
     const computedTotal = price!.total - price!.decoration + decorationAmount;
 
     const adminPrice = Number(requestedPrice);
-    const totalPrice = isAdmin && Number.isFinite(adminPrice) && adminPrice >= 0 ? adminPrice : computedTotal;
+    const fullPrice = isAdmin && Number.isFinite(adminPrice) && adminPrice >= 0 ? adminPrice : computedTotal;
+    // A discount is the owner's to give (a customer can never name one). It comes off the amount,
+    // and the booking keeps it so the message, the booking list and the editor can show it.
+    const discount = isAdmin ? bookingDiscount(body.discount, fullPrice) : 0;
+    const totalPrice = fullPrice - discount;
 
     // What the function is, as asked on the booking form
     const eventFields = sport === EVENTS_SPORT
@@ -432,6 +447,7 @@ export async function POST(request: NextRequest) {
         customerEmail: customerInfo.email,
         customerPhone: customerInfo.phone,
         totalAmount: totalPrice,
+        ...(discount > 0 && { discount }),
         paymentStatus: 'pending',
         paymentReference: paymentReference || '',
         bookingStatus: finalBookingStatus,
@@ -457,6 +473,7 @@ export async function POST(request: NextRequest) {
           timeSlots: booking.timeSlots,
           nextDayTimeSlots: booking.nextDayTimeSlots,
           totalAmount: booking.totalAmount,
+          discount: booking.discount,
           decoration: booking.decoration,
           decorationAmount: booking.decorationAmount,
           bookingStatus: booking.bookingStatus,
@@ -517,6 +534,7 @@ export async function POST(request: NextRequest) {
       customerEmail: customerInfo.email,
       customerPhone: customerInfo.phone,
       totalAmount: totalPrice,
+      ...(discount > 0 && { discount }),
       paymentStatus: 'pending', // Payment can be collected later after customer plays
       paymentReference: paymentReference || '',
       bookingStatus: finalBookingStatus,
@@ -543,6 +561,7 @@ export async function POST(request: NextRequest) {
         timeSlots: booking.timeSlots, // Use timeSlots (plural) from the model
         nextDayTimeSlots: booking.nextDayTimeSlots,
         totalAmount: booking.totalAmount,
+        discount: booking.discount,
         decoration: booking.decoration,
         decorationAmount: booking.decorationAmount,
         bookingStatus: booking.bookingStatus, // Use bookingStatus from the model

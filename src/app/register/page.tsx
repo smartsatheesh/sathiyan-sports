@@ -1,6 +1,7 @@
 // pages/register.tsx
 "use client";
 import { useEffect, useState } from "react";
+import { useSession } from "next-auth/react";
 import {
   Box,
   Container,
@@ -54,6 +55,11 @@ export default function RegisterPage() {
   const { club: clubInfo, settings } = useClub(club);
   // Partner clubs have no courts or time slots: members just pick a coaching programme
   const isHomeClub = isDefaultClub(club);
+  // The owner (or a club's admin) registering a member at the desk says whether the fee was
+  // received: "yes" records it as paid today, as it always did; "no" records no money.
+  const { data: session } = useSession();
+  const atDesk = ["admin", "club_admin"].includes(String(session?.user?.role || ""));
+  const [feePaid, setFeePaid] = useState<"yes" | "no">("yes");
   const flexiblePerMonth = settings.membership.flexibleSurchargePerMonth;
 
   // Tuition: one price per person per month (owner-editable in Admin → Settings)
@@ -359,6 +365,7 @@ export default function RegisterPage() {
           coachingProgram: programFor(settings, formData).key,
           subscriptionAmount,
           subscriptionEndDate,
+          ...(atDesk && formData.subscribed === "yes" && feePaid === "no" && { feePaid: false }),
         }),
       });
 
@@ -379,6 +386,7 @@ export default function RegisterPage() {
       rememberClub(club);
       setSuccess(`Registration successful! Welcome to ${clubInfo?.name || "Sathiyan Sports"}.${champIdMessage} You can now login with your mobile number and password.`);
       setShowSuccessPopup(true);
+      setFeePaid("yes"); // the next registration starts from "received", as before
       setFormData({
         name: "",
         email: "",
@@ -701,6 +709,27 @@ export default function RegisterPage() {
               </Typography>
             )}
           </FormControl>
+
+          {/* At the desk: was the fee received? Only then is it recorded as money */}
+          {atDesk && formData.subscribed === "yes" && (
+            <FormControl fullWidth margin="normal" data-testid="fee-paid">
+              <InputLabel>Fee received?</InputLabel>
+              <Select
+                value={feePaid}
+                label="Fee received?"
+                onChange={(e) => setFeePaid(e.target.value as "yes" | "no")}
+                inputProps={{ "aria-label": "Fee received" }}
+              >
+                <MenuItem value="yes">Yes, received now</MenuItem>
+                <MenuItem value="no">Not yet, to be collected</MenuItem>
+              </Select>
+              <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5 }}>
+                {feePaid === "yes"
+                  ? "The fee is recorded as paid today and counted on the Money page."
+                  : "Nothing is recorded as paid. The member is listed under Due on the fee board until the payment is entered there."}
+              </Typography>
+            </FormControl>
+          )}
 
           {/* Height, Weight, BMI Section */}
           <Typography variant="h6" sx={{ mt: 3, mb: 2, color: 'primary.main' }}>

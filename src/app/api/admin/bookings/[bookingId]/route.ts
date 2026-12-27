@@ -13,7 +13,7 @@ import { bookingPayMethod, isPaidBooking } from '@/app/lib/bookingPayment';
 const CRICKET_DEFAULT_SLOT = '12:00 AM - 01:00 AM';
 
 // A coach changes slots, dates and booking status — never the money side (not sent back either)
-const MONEY_FIELDS = ['totalAmount', 'decorationAmount', 'refundAmount', 'paymentStatus', 'paymentId', 'paymentMethod', 'transactionId', 'utr', 'paidAt', 'paidOn', 'receivedBy'];
+const MONEY_FIELDS = ['totalAmount', 'decorationAmount', 'discount', 'refundAmount', 'paymentStatus', 'paymentId', 'paymentMethod', 'transactionId', 'utr', 'paidAt', 'paidOn', 'receivedBy'];
 
 // the lists the Booking model itself allows
 const allowed = (field: string): string[] => (Booking as any).schema.path(field).enumValues;
@@ -88,7 +88,8 @@ class Refused extends Error {}
 // (no payment method, nobody picked as receiver) is "not set", never a reason to fail the save.
 //
 // Money side (owner only): the amount can be changed at any time — also on a confirmed or paid
-// booking, for a negotiated price. When a booking becomes paid it records `paidOn` (today unless
+// booking, for a negotiated price — and so can the discount given on it (`discount`; the amount
+// is what is paid after it). When a booking becomes paid it records `paidOn` (today unless
 // given) and `receivedBy` (the signed-in owner unless given); the Money page counts it from that.
 export async function PATCH(
   req: NextRequest,
@@ -184,6 +185,14 @@ export async function PATCH(
         const decoration = Number(body.decorationAmount);
         if (!Number.isFinite(decoration) || decoration < 0) throw new Refused('Enter the decoration amount as a number, 0 or more');
         set.decorationAmount = Math.round(decoration);
+      }
+      // a discount given on the booking: the Total Amount sent with it is already what is paid
+      // after the discount, so only the figure itself is kept here ('' or 0 = no discount)
+      if (body.discount !== undefined) {
+        const discount = body.discount === null || text('discount') === '' ? 0 : Number(body.discount);
+        if (!Number.isFinite(discount) || discount < 0) throw new Refused('Enter the discount as a number, 0 or more');
+        if (Math.round(discount) > 0) set.discount = Math.round(discount);
+        else if (existing.discount !== undefined) unset.discount = 1;
       }
       if (has('refundAmount') && text('refundAmount') !== '') {
         const refund = Number(body.refundAmount);

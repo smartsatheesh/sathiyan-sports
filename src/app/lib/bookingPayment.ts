@@ -41,3 +41,38 @@ export function bookingPayMethod(value: unknown): string | null | undefined {
 
 /** The stored method as the form shows it: "upi" for the older "gpay", "" when not set. */
 export const payMethodValue = (stored?: string | null) => (stored === "gpay" ? "upi" : stored || "");
+
+/**
+ * A discount the owner gives on a booking: whole rupees, never more than the amount it is taken
+ * from. Anything that is not a positive number is no discount.
+ */
+export function bookingDiscount(value: unknown, amount: number): number {
+  const typed = Math.round(Number(value));
+  if (value === null || value === undefined || value === "" || !Number.isFinite(typed) || typed <= 0) return 0;
+  return Math.min(typed, Math.max(0, Math.round(Number(amount) || 0)));
+}
+
+/** What the customer pays once the discount is taken off. */
+export const afterDiscount = (amount: number, discount: unknown) => Math.max(0, Math.round(amount) - bookingDiscount(discount, amount));
+
+/**
+ * Share one amount between several parts in proportion to their size (courts booked together):
+ * whole rupees, the last part takes what is left so the shares always add up, and no share is
+ * larger than its part.
+ */
+export function spreadAmount(total: number, parts: number[]): number[] {
+  const whole = parts.reduce((a, b) => a + b, 0);
+  let left = Math.max(0, Math.min(Math.round(total), whole));
+  const shares = parts.map((part) => {
+    const share = Math.min(part, left, whole > 0 ? Math.round((part / whole) * total) : 0);
+    left -= share;
+    return share;
+  });
+  // rounding can leave a rupee or two: give it to the parts that still have room, last first
+  for (let i = parts.length - 1; i >= 0 && left > 0; i--) {
+    const more = Math.min(left, parts[i] - shares[i]);
+    shares[i] += more;
+    left -= more;
+  }
+  return shares;
+}
