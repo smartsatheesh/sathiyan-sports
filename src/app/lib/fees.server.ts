@@ -21,7 +21,7 @@ import {
   SUBSCRIPTION_MONTHS,
   SubscriptionType,
 } from "@/app/lib/pricing";
-import { champTypeLabel, memberCategory, receiverFor, STAFF_RECEIVER } from "@/app/lib/categories";
+import { accountReceiver, champTypeLabel, memberCategory, receiverFor } from "@/app/lib/categories";
 import { normalizeUtr, isValidUtr } from "@/app/lib/upi";
 import { latestPaidTill, syncUserFeeStatus } from "@/app/lib/feeStatus.server";
 
@@ -159,6 +159,8 @@ export interface FeeBoard {
   collectedBy: { name: string; total: number }[];
   /** Names offered in the "Received by" field (Settings → Money → people) */
   people: string[];
+  /** Who receives when the signed-in account is not one of the people (Settings → Money) */
+  defaultReceiver: string;
   /** Every receiver seen in the club's paid periods, for the filter */
   receivers: string[];
   /** Every fee payment taken this month (by payment date), newest first */
@@ -272,6 +274,7 @@ export async function getFeeBoard(club: string = DEFAULT_CLUB): Promise<FeeBoard
     collectedThisMonth: collected[0]?.total || 0,
     collectedBy: byReceiver.map((r: any) => ({ name: String(r._id), total: Number(r.total) || 0 })),
     people: settings.expenses.people,
+    defaultReceiver: settings.expenses.defaultReceiver,
     receivers: (receivers as string[]).map(String).sort(),
   };
 }
@@ -322,9 +325,11 @@ async function buildPeriod(user: any, months: number, amount: number, startDate?
  * Who took the money, as one of the names in Settings → Money → people, so the tally never
  * splits one person across two spellings ("Sasikumar" the account vs "Sasi" on the list). A
  * typed name must be on Sathiyan's list; with nothing typed it is the signed-in staff member's
- * own name on the list, else "Staff". Partner clubs keep free text (their list may be empty).
+ * own name on the list, else the fallback from Settings (Sasi unless changed, "Staff" when that
+ * name is not listed). Partner clubs keep free text (their list may be empty).
  */
-function resolveReceiver(typed: string | undefined, adminName: string, people: string[], club: string): string {
+function resolveReceiver(typed: string | undefined, adminName: string, money: { people: string[]; defaultReceiver?: string }, club: string): string {
+  const people = money.people;
   const name = cleanName(typed);
   if (!isDefaultClub(club)) return name || adminName;
   if (name) {
@@ -332,7 +337,7 @@ function resolveReceiver(typed: string | undefined, adminName: string, people: s
     if (!person) throw new PaymentError(`Choose who received the money: ${people.join(", ")}`);
     return person;
   }
-  return receiverFor(adminName, people) || (people.includes(STAFF_RECEIVER) ? STAFF_RECEIVER : adminName);
+  return accountReceiver(adminName, people, money.defaultReceiver);
 }
 
 /** Admin records a fee collected at the desk (cash or UPI already received). */
@@ -376,7 +381,7 @@ export async function recordFeePayment(opts: {
     opts.endDate ? parseDay(opts.endDate, "Period end") : undefined
   );
   const paidOn = opts.paidOn ? parseDay(opts.paidOn, "Payment date") : new Date();
-  const receivedBy = resolveReceiver(opts.receivedBy, opts.adminName, settings.expenses.people, opts.club);
+  const receivedBy = resolveReceiver(opts.receivedBy, opts.adminName, settings.expenses, opts.club);
   const sub = await (Subscription.create as any)({
     ...period,
     paymentStatus: "Paid",
@@ -486,7 +491,7 @@ export async function editFeePeriod(opts: {
   const typedReceiver = cleanName(opts.receivedBy);
   const receivedBy = !typedReceiver || typedReceiver === sub.receivedBy
     ? typedReceiver
-    : resolveReceiver(typedReceiver, opts.adminName, (await getClubSettings(sub.club || DEFAULT_CLUB)).expenses.people, sub.club || DEFAULT_CLUB);
+    : resolveReceiver(typedReceiver, opts.adminName, (await getClubSettings(sub.club || DEFAULT_CLUB)).expenses, sub.club || DEFAULT_CLUB);
   if (receivedBy) $set.receivedBy = receivedBy;
   if (!sub.subscriptionPeriodId) $set.subscriptionPeriodId = `legacy-${sub._id}`;
   await (Subscription.updateOne as any)({ _id: sub._id }, { $set });

@@ -25,9 +25,10 @@ export async function GET(request: NextRequest) {
     ]);
     if (!clubInfo) return NextResponse.json({ success: false, error: 'Club not found' }, { status: 404 });
     // `me` prefills "Received by": the signed-in staff member's own name on the people list
-    // ("Sasikumar" → "Sasi"), else "Staff"; partner clubs keep the account name
+    // ("Sasikumar" → "Sasi"), else the fallback from Settings (Sasi unless changed); partner clubs
+    // keep the account name
     const name = session?.user?.name || '';
-    const me = isDefaultClub(club) ? defaultReceiver(name, board.people) : name;
+    const me = isDefaultClub(club) ? defaultReceiver(name, board.people, board.defaultReceiver) : name;
     return NextResponse.json({ success: true, ...board, club: clubInfo, clubs, me, strictReceivers: isDefaultClub(club) });
   } catch (error) {
     console.error('Failed to load fee board:', error);

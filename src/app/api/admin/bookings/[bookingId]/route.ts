@@ -213,7 +213,8 @@ export async function PATCH(
 
       const wasPaid = isPaidBooking(existing.paymentStatus);
       const nowPaid = isPaidBooking(set.paymentStatus ?? existing.paymentStatus);
-      const people = (await getSiteSettings()).expenses.people;
+      const moneySettings = (await getSiteSettings()).expenses;
+      const people = moneySettings.people;
 
       // who received it: a name on the list (an untouched older name is kept as it is)
       const typed = has('receivedBy') ? text('receivedBy') : undefined;
@@ -224,7 +225,7 @@ export async function PATCH(
           set.receivedBy = person;
         }
       } else if (nowPaid && !wasPaid && !existing.receivedBy) {
-        const me = accountReceiver(auth.name, people);
+        const me = accountReceiver(auth.name, people, moneySettings.defaultReceiver);
         if (me) set.receivedBy = me; // ticked as paid without naming anyone: the owner who ticked it
       } else if (typed === '' && existing.receivedBy) {
         unset.receivedBy = 1;

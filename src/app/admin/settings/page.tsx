@@ -375,7 +375,34 @@ export default function AdminSettingsPage() {
 
         <Section title="Money & expenses" subtitle="Names and categories shown when adding an expense or money-in entry. Old entries keep their values.">
           <Stack spacing={2.5}>
-            <ChipListEditor label="Paid by / received by" values={s.expenses.people} onChange={(v) => update((d) => { d.expenses.people = v; })} />
+            <ChipListEditor
+              label="Paid by / received by"
+              values={s.expenses.people}
+              onChange={(v) => update((d) => {
+                d.expenses.people = v;
+                // the default receiver has to be one of the people
+                if (!v.includes(d.expenses.defaultReceiver)) d.expenses.defaultReceiver = "";
+              })}
+            />
+            <Box sx={{ maxWidth: 420 }}>
+              <TextField
+                select
+                size="small"
+                fullWidth
+                label="Received by, when the account is not on the list"
+                value={s.expenses.people.includes(s.expenses.defaultReceiver) ? s.expenses.defaultReceiver : ""}
+                onChange={(e) => update((d) => { d.expenses.defaultReceiver = e.target.value; })}
+                SelectProps={{ native: true }}
+                InputLabelProps={{ shrink: true }}
+                inputProps={{ "aria-label": "Default receiver" }}
+                helperText="Money taken through the app (a fee at registration or on the fee board, a booking marked paid, a UPI payment confirmed) goes to the person who is signed in. When that account is not one of the names above, it goes to this person. It can still be changed on each payment."
+              >
+                {!s.expenses.people.includes(s.expenses.defaultReceiver) && <option value="">Choose a person</option>}
+                {s.expenses.people.map((p) => (
+                  <option key={p} value={p}>{p}</option>
+                ))}
+              </TextField>
+            </Box>
             <ChipListEditor label="Expense categories" values={s.expenses.categories} onChange={(v) => update((d) => { d.expenses.categories = v; })} />
             <ChipListEditor label="Money-in categories" values={s.expenses.incomeCategories} onChange={(v) => update((d) => { d.expenses.incomeCategories = v; })} />
             <Box>

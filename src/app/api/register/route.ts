@@ -136,7 +136,7 @@ export async function POST(req: Request) {
     const deskReceiver = !markPaid
       ? ""
       : isDefaultClub(club)
-        ? accountReceiver(session?.user?.name, settings.expenses.people)
+        ? accountReceiver(session?.user?.name, settings.expenses.people, settings.expenses.defaultReceiver)
         : String(session?.user?.name || "").trim();
 
     // Hash password

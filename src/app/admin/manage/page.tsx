@@ -1099,7 +1099,7 @@ export default function AdminDashboard() {
       paymentStatus,
       ...(isPaidBooking(paymentStatus) && {
         paidOn: prev.paidOn || todayIST(),
-        receivedBy: prev.receivedBy || defaultReceiver(session?.user?.name, siteSettings.expenses.people),
+        receivedBy: prev.receivedBy || defaultReceiver(session?.user?.name, siteSettings.expenses.people, siteSettings.expenses.defaultReceiver),
       }),
     }));
   };

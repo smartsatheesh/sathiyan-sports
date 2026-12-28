@@ -79,16 +79,33 @@ export function receiverFor(name: string | null | undefined, people: string[]): 
   return people.filter((p) => p.length >= 3 && first.startsWith(p.toLowerCase())).sort((a, b) => b.length - a.length)[0] || null;
 }
 
-/** Default receiver for the signed-in staff member: their own name on the list, else "Staff" when listed. */
-export function defaultReceiver(name: string | null | undefined, people: string[]): string {
-  return receiverFor(name, people) || (people.includes(STAFF_RECEIVER) ? STAFF_RECEIVER : "");
+/**
+ * Who money goes to when the signed-in account is not one of the people: the name chosen in
+ * Settings → Money ("Received by, when the account is not on the list" — Sasi unless changed)
+ * while it is on the list, else "Staff" when listed, else nobody.
+ */
+export function fallbackReceiver(people: string[], wanted?: string | null): string {
+  const listed = (n?: string | null) => {
+    const name = String(n || "").trim().toLowerCase();
+    return (name && people.find((p) => p.toLowerCase() === name)) || "";
+  };
+  return listed(wanted) || listed(STAFF_RECEIVER);
+}
+
+/**
+ * Default receiver for the signed-in staff member: their own name on the list ("Sasikumar" →
+ * "Sasi"), else the fallback (see fallbackReceiver; pass `settings.expenses.defaultReceiver`).
+ */
+export function defaultReceiver(name: string | null | undefined, people: string[], fallback?: string | null): string {
+  return receiverFor(name, people) || fallbackReceiver(people, fallback);
 }
 
 /**
  * Who received money that a signed-in account took without naming anyone (a fee marked paid at
  * desk registration, a UPI payment confirmed, a booking ticked as paid): the account's own name on
- * the list, else "Staff", else the account name — so nothing is left "Not recorded".
+ * the list, else the fallback from Settings (Sasi unless changed; "Staff" when that name is not on
+ * the list), else the account name — so nothing is left "Not recorded".
  */
-export function accountReceiver(name: string | null | undefined, people: string[]): string {
-  return defaultReceiver(name, people) || String(name || "").trim();
+export function accountReceiver(name: string | null | undefined, people: string[], fallback?: string | null): string {
+  return defaultReceiver(name, people, fallback) || String(name || "").trim();
 }

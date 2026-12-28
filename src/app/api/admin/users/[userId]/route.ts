@@ -73,7 +73,7 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
     // A fee this edit marks as paid was taken by whoever is saving (Sathiyan: their name on the Money list)
     const feeReceiver = async () => {
       const adminName = String((await getServerSession(authOptions))?.user?.name || "").trim();
-      return isDefaultClub(clubOf(owner)) ? accountReceiver(adminName, siteSettings.expenses.people) : adminName;
+      return isDefaultClub(clubOf(owner)) ? accountReceiver(adminName, siteSettings.expenses.people, siteSettings.expenses.defaultReceiver) : adminName;
     };
 
     if (!userId) {

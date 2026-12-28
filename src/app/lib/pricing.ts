@@ -157,6 +157,12 @@ export interface SiteSettings {
   tournamentDefaultFee: number;
   expenses: {
     people: string[]; // who paid (expenses) / who received (income)
+    /**
+     * Who received money taken through the app (a fee at desk registration or on the fee board, a
+     * booking marked paid, a UPI payment confirmed) when the signed-in account is not one of the
+     * people. A name on `people`; the account's own name always comes first.
+     */
+    defaultReceiver: string;
     categories: string[]; // expense categories
     incomeCategories: string[]; // manual money-in categories (reserve, land sale, sponsorship…)
     openingBalance: number; // cash in hand at the start of openingMonth; reserve cash counts from there
@@ -193,6 +199,14 @@ const V8_DERIVED_INCOME = [
   "Badminton court booking", "Football turf booking", "Cricket turf booking", "Cricket nets booking", "Body Zorb booking", "Functions & events",
 ];
 const DEFAULT_PEOPLE = ["Satheesh", "Sasi", "Maha", "Anu", "Sathiyan", "Staff"];
+// Money taken by an account that is not one of the people goes to Sasi (the owner's choice,
+// Dec 2026; it used to go to "Staff"). Changed in Settings → Money.
+const DEFAULT_RECEIVER = "Sasi";
+/** The name as the people list spells it, "" when it is not on the list. */
+const listedPerson = (people: string[], name: unknown) => {
+  const n = String(name ?? "").trim().toLowerCase();
+  return (n && people.find((p) => p.toLowerCase() === n)) || "";
+};
 
 export const DEFAULT_SETTINGS: SiteSettings = {
   pricingVersion: PRICING_VERSION,
@@ -219,6 +233,7 @@ export const DEFAULT_SETTINGS: SiteSettings = {
   tournamentDefaultFee: 600,
   expenses: {
     people: DEFAULT_PEOPLE,
+    defaultReceiver: DEFAULT_RECEIVER,
     categories: [
       "Sathiyan sports",
       "Common",
@@ -250,6 +265,12 @@ export function withDefaults(stored: Partial<SiteSettings> | null | undefined): 
   // Anything saved before the v3 court price list / v4 coaching prices is replaced by them
   const version = s.pricingVersion ?? 1;
   const current = version >= 3;
+  // v9: "Sathiyan" and "Staff" can also pay or receive; lists saved before then get them appended
+  const people: string[] = !s.expenses?.people?.length
+    ? DEFAULT_SETTINGS.expenses.people
+    : version < 9
+      ? [...s.expenses.people, ...["Sathiyan", "Staff"].filter((p) => !s.expenses!.people.some((x) => x.toLowerCase() === p.toLowerCase()))]
+      : s.expenses.people;
   return {
     ...DEFAULT_SETTINGS,
     ...s,
@@ -286,12 +307,9 @@ export function withDefaults(stored: Partial<SiteSettings> | null | undefined): 
         }
       : DEFAULT_SETTINGS.membership,
     expenses: {
-      // v9: "Sathiyan" and "Staff" can also pay or receive; lists saved before then get them appended
-      people: !s.expenses?.people?.length
-        ? DEFAULT_SETTINGS.expenses.people
-        : version < 9
-          ? [...s.expenses.people, ...["Sathiyan", "Staff"].filter((p) => !s.expenses!.people.some((x) => x.toLowerCase() === p.toLowerCase()))]
-          : s.expenses.people,
+      people,
+      // a saved name while it is still on the list, else Sasi, else "" (then "Staff" when listed)
+      defaultReceiver: listedPerson(people, s.expenses?.defaultReceiver) || listedPerson(people, DEFAULT_RECEIVER),
       categories: s.expenses?.categories?.length ? s.expenses.categories : DEFAULT_SETTINGS.expenses.categories,
       incomeCategories: otherIncomeCategories(s.expenses?.incomeCategories, version),
       openingBalance: Number.isFinite(Number(s.expenses?.openingBalance)) ? Number(s.expenses!.openingBalance) : 0,

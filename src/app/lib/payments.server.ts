@@ -152,7 +152,8 @@ export async function decidePayment(paymentId: string, action: "confirm" | "reje
         }
       }
       // the money came in today, to whoever confirmed it (bookings are Sathiyan's)
-      const receiver = accountReceiver(adminName, (await getClubSettings(DEFAULT_CLUB)).expenses.people);
+      const money = (await getClubSettings(DEFAULT_CLUB)).expenses;
+      const receiver = accountReceiver(adminName, money.people, money.defaultReceiver);
       for (const b of group) {
         b.paymentStatus = "completed";
         b.bookingStatus = "confirmed";
@@ -173,7 +174,8 @@ export async function decidePayment(paymentId: string, action: "confirm" | "reje
       // whoever confirms the UPI payment received it, so the fee is never "Not recorded"
       if (!sub.receivedBy) {
         const club = sub.club || DEFAULT_CLUB;
-        sub.receivedBy = club === DEFAULT_CLUB ? accountReceiver(adminName, (await getClubSettings(club)).expenses.people) : adminName;
+        const money = (await getClubSettings(club)).expenses;
+        sub.receivedBy = club === DEFAULT_CLUB ? accountReceiver(adminName, money.people, money.defaultReceiver) : adminName;
       }
       await sub.save();
       await (Subscription.updateMany as any)(
