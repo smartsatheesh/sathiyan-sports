@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { escapeHtml } from "@/app/lib/site";
 import {
   Container,
   Paper,
@@ -141,9 +142,9 @@ export default function QRGeneratorPage() {
     if (printWindow) {
       const qrCodesHTML = qrCodes.map(qr => `
         <div class="qr-card">
-          <h3>${qr.name}</h3>
-          <p><strong>ChampID:</strong> ${qr.champId}</p>
-          <img src="${qr.qrCodeUrl}" alt="QR Code for ${qr.champId}" />
+          <h3>${escapeHtml(qr.name)}</h3>
+          <p><strong>ChampID:</strong> ${escapeHtml(qr.champId)}</p>
+          <img src="${escapeHtml(qr.qrCodeUrl)}" alt="QR Code for ${escapeHtml(qr.champId)}" />
           <p class="instruction">Scan for attendance</p>
         </div>
       `).join('');

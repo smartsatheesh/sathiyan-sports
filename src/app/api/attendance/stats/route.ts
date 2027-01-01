@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { isYmd, istToday } from '@/app/lib/attendance';
 import { dayStats } from '@/app/lib/attendance.server';
+import { isStaff } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 export const dynamic = 'force-dynamic';
 
@@ -8,6 +10,9 @@ export const dynamic = 'force-dynamic';
 // name, the week's head count and the busy hours. Reading never closes anyone's session;
 // the midnight cron and the "Auto logout" button do that.
 export async function GET(request: Request) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isStaff);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     const url = new URL(request.url);
     const param = url.searchParams.get('date');

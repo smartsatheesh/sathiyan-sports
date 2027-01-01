@@ -1,8 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { connectToMongoose } from "@/app/server/mongodb";
 import User from "@/app/models/User";
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 export async function POST(req: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     await connectToMongoose();
     console.log('🔧 Starting user slots cleanup...');

@@ -4,6 +4,8 @@ import { MongoClient, ObjectId } from 'mongodb';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../lib/authConfig';
 import { publicMatch } from '../../../lib/tournamentPublic';
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 export async function GET(
   request: Request,
@@ -121,6 +123,9 @@ export async function PUT(
   request: Request,
   { params }: { params: { id: string } }
 ) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   console.log(`🎯 Updating tournament ${params.id} with native MongoDB...`);
   
   let client;

@@ -26,13 +26,22 @@ export async function POST(req: Request) {
     await connectToMongoose();
     const body = await req.json();
     
-    console.log('📝 Registration attempt:', {
-      name: body.name,
-      email: body.email,
-      sport: body.preferredSport,
-      timeSlot: body.preferredTimeSlot || 'Not selected',
-      court: body.selectedCourt || 'Not selected'
-    });
+    // Every field the form sends is text. The name is shown to the owner on many screens and
+    // written into print pages: a short, plain one only.
+    for (const field of ["name", "mobile", "email", "password", "confirmPassword", "gender", "champType", "subscribed", "preferredSport", "subscriptionType", "mode", "comments", "club", "selectedCourt", "preferredTimeSlot", "dateOfBirth"]) {
+      if (body[field] !== undefined && body[field] !== null && typeof body[field] !== "string") {
+        return NextResponse.json({ success: false, message: `${field} is not valid` }, { status: 400 });
+      }
+    }
+    body.name = String(body.name || "").trim();
+    if (body.name.length > 80 || /[<>]/.test(body.name)) {
+      return NextResponse.json({ success: false, message: "Please enter the name in plain letters (80 at most)" }, { status: 400 });
+    }
+    body.mobile = String(body.mobile || "").trim();
+    if (body.mobile.length > 20) {
+      return NextResponse.json({ success: false, message: "Please enter a valid mobile number" }, { status: 400 });
+    }
+    body.comments = String(body.comments || "").slice(0, 1000);
 
     // Validate required fields
     // Partner clubs have no courts or slots, so their members pick a programme instead of a sport
@@ -60,8 +69,7 @@ export async function POST(req: Request) {
     for (const field of requiredFields) {
       if (!body[field]) {
         const errorMsg = `${field} is required`;
-        console.error(`❌ Validation failed: ${errorMsg}`);
-        console.error('📋 Received data:', JSON.stringify(body, null, 2));
+        console.error(`❌ Validation failed: ${errorMsg}`); // never the request itself: it holds the password
         return NextResponse.json(
           { success: false, message: errorMsg },
           { status: 400 }
@@ -101,7 +109,7 @@ export async function POST(req: Request) {
       );
     }
 
-    if (body.password.length < 6) {
+    if (typeof body.password !== "string" || body.password.length < 6) {
       console.error('❌ Password too short');
       return NextResponse.json(
         { success: false, message: "Password must be at least 6 characters long" },
@@ -131,7 +139,8 @@ export async function POST(req: Request) {
     const adminAmount = Number(body.subscriptionAmount);
     const subscriptionAmount = isAdmin && Number.isFinite(adminAmount) && adminAmount >= 0
       ? adminAmount
-      : calculateMembershipPrice(settings, body);
+      // a visitor never names their own price: `monthlyFee` in the request is the desk's to send
+      : calculateMembershipPrice(settings, isAdmin ? body : { ...body, monthlyFee: undefined });
     // Who took the money when the desk marks the fee paid (Sathiyan: a name on the Money list)
     const deskReceiver = !markPaid
       ? ""
@@ -175,7 +184,7 @@ export async function POST(req: Request) {
       subscriptionType: body.subscriptionType,
       mode: body.mode || "standard",
       subscriptionAmount,
-      subscriptionEndDate: body.subscriptionEndDate,
+      ...(isAdmin && body.subscriptionEndDate && { subscriptionEndDate: body.subscriptionEndDate }),
       status: "registered", // Set to registered status immediately
       paymentStatus: markPaid ? "completed" : "pending",
       role,

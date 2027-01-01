@@ -9,6 +9,8 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/authConfig';
 import { scopeClub } from '@/app/lib/clubs.server';
 import { clubOf } from '@/app/lib/clubs';
+import { isClubStaff } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 /** The member, if the signed-in admin may manage them (club admins: own club only). */
 async function memberInScope(userId: string) {
@@ -26,6 +28,9 @@ export const dynamic = 'force-dynamic';
 
 // Payment history for one member
 export async function GET(_req: NextRequest, { params }: { params: { userId: string } }) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isClubStaff);
+  if (!roleCheck.ok) return roleCheck.response!;
   if (!mongoose.isValidObjectId(params.userId)) {
     return NextResponse.json({ success: false, error: 'Invalid member' }, { status: 400 });
   }
@@ -41,6 +46,9 @@ export async function GET(_req: NextRequest, { params }: { params: { userId: str
 // { action: 'deletePeriod', subscriptionId } removes a period entered by mistake
 // { action: 'editPeriod', subscriptionId, startDate, endDate, amount, method, paidOn, receivedBy } corrects one
 export async function POST(request: NextRequest, { params }: { params: { userId: string } }) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isClubStaff);
+  if (!roleCheck.ok) return roleCheck.response!;
   if (!mongoose.isValidObjectId(params.userId)) {
     return NextResponse.json({ success: false, error: 'Invalid member' }, { status: 400 });
   }

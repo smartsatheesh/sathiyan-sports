@@ -3,6 +3,8 @@ import { canEditTournaments, canScoreMatches } from "@/app/lib/roles";
 import { MongoClient, ObjectId } from 'mongodb';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../lib/authConfig';
+import { isOwner, isStaff } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 /** What a coach may change on a match through this legacy route. */
 const SCORE_FIELDS = ["score", "status", "winner", "winnerName", "liveScore", "duration", "notes"];
@@ -11,6 +13,9 @@ export async function PUT(
   request: Request,
   { params }: { params: { id: string } }
 ) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isStaff);
+  if (!roleCheck.ok) return roleCheck.response!;
   console.log(`🏸 Updating match ${params.id} with native MongoDB...`);
   
   let client;
@@ -100,6 +105,9 @@ export async function DELETE(
   request: Request,
   { params }: { params: { id: string } }
 ) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   console.log(`🗑️ Deleting match ${params.id}...`);
   
   let client;

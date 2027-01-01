@@ -1,12 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { connectToMongoose } from '@/app/server/mongodb';
 import FitnessEnrollment from '@/app/models/FitnessEnrollment';
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 // GET - Fetch enrollment details by ID
 export async function GET(
   request: NextRequest,
   { params }: { params: { id: string } }
 ) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     await connectToMongoose();
     
@@ -39,6 +44,9 @@ export async function PATCH(
   request: NextRequest,
   { params }: { params: { id: string } }
 ) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     await connectToMongoose();
     
@@ -116,6 +124,9 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: { id: string } }
 ) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     await connectToMongoose();
     

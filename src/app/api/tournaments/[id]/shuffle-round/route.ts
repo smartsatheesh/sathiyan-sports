@@ -9,6 +9,8 @@ import Player from '../../../../models/Player';
 import Tournament from '../../../../models/Tournament';
 import { arrange, readClubs } from '../../../../lib/draw';
 import { defaultClubRounds } from '../../../../lib/tournamentSports';
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 const known = (name?: string | null) => Boolean(name) && name !== 'TBD';
 const teamKey = (name?: string | null, partner?: string | null) => `${String(name || '').trim().toLowerCase()}|${String(partner || '').trim().toLowerCase()}`;
@@ -17,6 +19,9 @@ export async function POST(
   request: NextRequest,
   { params }: { params: { id: string } }
 ) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user) {

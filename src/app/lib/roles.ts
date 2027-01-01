@@ -51,5 +51,8 @@ export const canUseFinance = (role?: string | null) => role === "admin" || role 
 /** Finance reports (interest earned, money out), loan edits and the finance settings: owner only. */
 export const canManageFinance = isOwner;
 
+/** The owner or a partner club's admin: the club-scoped screens (fees, payments, club settings). */
+export const isClubStaff = (role?: string | null) => role === "admin" || role === "club_admin";
+
 /** Anyone who gets the /admin hub. */
 export const hasAdminArea = (role?: string | null) => isStaff(role) || role === "club_admin" || role === "finance";

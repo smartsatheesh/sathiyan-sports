@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { connectToMongoose } from "@/app/server/mongodb";
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 // This is a simple configuration endpoint
 // In a real application, you might want to store this in a database
 export async function POST(req: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     await connectToMongoose();
     const { courts } = await req.json();
@@ -55,6 +60,9 @@ export async function POST(req: NextRequest) {
 }
 
 export async function GET(req: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     // Return default court configuration
     const defaultCourtConfig = [

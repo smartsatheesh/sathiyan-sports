@@ -22,6 +22,7 @@ import {
 import { CheckCircle, Cancel, ContentCopy, Refresh, WhatsApp } from "@mui/icons-material";
 import { waNumber } from "@/app/lib/pricing";
 import { useSession } from "next-auth/react";
+import Link from "next/link";
 
 type Status = "submitted" | "confirmed" | "rejected";
 
@@ -175,9 +176,23 @@ export default function AdminPaymentsPage() {
       {loading ? (
         <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}><CircularProgress /></Box>
       ) : rows.length === 0 ? (
-        <Typography color="text.secondary" textAlign="center" sx={{ py: 6 }}>
-          {tab === "submitted" ? "All caught up — nothing to verify." : "No payments here yet."}
-        </Typography>
+        <Box textAlign="center" sx={{ py: 6 }}>
+          <Typography color="text.secondary">
+            {tab === "submitted" ? "All caught up — nothing to verify." : "No payments here yet."}
+          </Typography>
+          {/* why a booking made today is not here: only a UPI payment with its reference typed in comes to this list */}
+          {tab === "submitted" && (
+            <Typography variant="body2" color="text.secondary" data-testid="verify-hint" sx={{ mt: 1.5, maxWidth: 520, mx: "auto" }}>
+              A payment comes here only when the customer pays by UPI on the site and types the reference number.
+              {isOwner
+                ? " A booking or fee paid in cash, or by UPI without sending the reference, is not listed: mark the booking paid under Bookings & members (the ✓ button), or record the fee on the fee board."
+                : " A fee paid in cash, or by UPI without sending the reference, is not listed: record it on the fee board."}
+            </Typography>
+          )}
+          {tab === "submitted" && isOwner && (
+            <Button component={Link} href="/admin/manage" size="small" sx={{ mt: 1 }}>Open Bookings & members</Button>
+          )}
+        </Box>
       ) : (
         <Stack spacing={1.5}>
           {rows.map((p) => (

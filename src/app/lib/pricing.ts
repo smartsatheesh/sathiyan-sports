@@ -454,6 +454,26 @@ export function courtPriceLabel(court: CourtPrice, which: "weekday" | "weekend")
   return `${rupees(rate)} / hr${court.note ? ` · ${court.note}` : ""}`;
 }
 
+/**
+ * A court's price by the hour, for the home page's price cards: always the hourly rate as the
+ * headline ("₹500" + "/ hr"), also where weekdays are booked in 2-hour blocks — the block is the
+ * note under it ("Weekdays: booked 2 hours at a time, ₹1,000").
+ */
+export function courtHourlyPrice(court: CourtPrice, which: "weekday" | "weekend"): { amount: string; unit: string; note: string } {
+  const rate = court[which];
+  const rupees = (n: number) => `₹${n.toLocaleString("en-IN")}`;
+  if (court.perPerson) {
+    const min = court.minPeople || 1;
+    return { amount: rupees(rate), unit: "per person / hr", note: min > 1 ? `${rupees(rate * min)} for ${min}` : "" };
+  }
+  const block = which === "weekday" ? court.weekdayBlockHours || 0 : 0;
+  return {
+    amount: rupees(rate),
+    unit: "/ hr",
+    note: block > 1 ? `Weekdays: booked ${block} hours at a time, ${rupees(rate * block)}` : court.note || "",
+  };
+}
+
 /** Parses "6:00 AM - 7:00 AM" or "06:00 - 07:00" and returns the start hour (fractional). */
 export function slotStartHour(slot: string): number | null {
   const start = (slot || "").split("-")[0]?.trim();

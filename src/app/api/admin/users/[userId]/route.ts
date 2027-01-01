@@ -15,12 +15,17 @@ import { getISTTodayStart } from "@/app/lib/istDate";
 import { accountReceiver } from "@/app/lib/categories";
 import { isDefaultClub } from "@/app/lib/clubs";
 import { changeFeeAmount, recordedFeeOf, removeFeePeriod } from "@/app/lib/fees.server";
+import { forgetAccountState } from "@/app/lib/accountState.server";
+import { requireRole } from "@/app/lib/roles.server";
 
 // Longest note the owner can keep on a member (Users → edit → Comments)
 const COMMENTS_MAX = 1000;
 
 // GET - Fetch a specific user
 export async function GET(req: NextRequest, { params }: { params: { userId: string } }) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     await connectToMongoose();
 
@@ -62,6 +67,9 @@ export async function GET(req: NextRequest, { params }: { params: { userId: stri
 
 // PUT - Update a specific user
 export async function PUT(req: NextRequest, { params }: { params: { userId: string } }) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     await connectToMongoose();
 
@@ -343,9 +351,12 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
 
     const user = await (User.findByIdAndUpdate as any)(
       userId,
-      { ...updateData, updatedAt: new Date() },
+      // the owner saving a member vouches for the mobile and email on record (lib/bookingOwner.server.ts)
+      { ...updateData, contactChangedAt: null, updatedAt: new Date() },
       { new: true, runValidators: true }
     ).select("-password -__v");
+    forgetAccountState(userId); // a changed role applies to their open sessions at once
+
 
     if (!user) {
       return NextResponse.json(
@@ -873,6 +884,9 @@ export async function PUT(req: NextRequest, { params }: { params: { userId: stri
 
 // DELETE - Delete a specific user and their associated bookings
 export async function DELETE(req: NextRequest, { params }: { params: { userId: string } }) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     await connectToMongoose();
 
@@ -905,6 +919,7 @@ export async function DELETE(req: NextRequest, { params }: { params: { userId: s
 
     // Delete the user
     await (User.findByIdAndDelete as any)(userId);
+    forgetAccountState(userId); // their sessions end with the account
 
     return NextResponse.json({
       success: true,

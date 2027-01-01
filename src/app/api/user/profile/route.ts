@@ -62,9 +62,12 @@ export async function PUT(request: NextRequest) {
     }
 
     const body = await request.json();
-    const { name, mobile } = body;
+    // each is a short piece of text, whatever is sent
+    const asText = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+    const name = asText(body.name);
+    const mobile = asText(body.mobile);
     // Email is optional (members sign in with their mobile number)
-    const email = String(body.email || "").trim().toLowerCase();
+    const email = asText(body.email).toLowerCase();
 
     // Validation
     if (!name || !mobile) {
@@ -72,6 +75,9 @@ export async function PUT(request: NextRequest) {
         { message: "Name and mobile are required" },
         { status: 400 }
       );
+    }
+    if (name.length > 80 || /[<>]/.test(name)) {
+      return NextResponse.json({ message: "Please enter the name in plain letters (80 at most)" }, { status: 400 });
     }
 
     // Validate email format
@@ -122,12 +128,18 @@ export async function PUT(request: NextRequest) {
       }
     }
 
+    // A mobile or email the member changes here is their own word for it. Bookings are matched
+    // to them by phone / email again once the owner saves the member (lib/bookingOwner.server.ts).
+    const current = await (User.findById as any)(session.user.id).select("mobile email").lean();
+    const contactChanged = !!current && (String(current.mobile || "") !== mobile || String(current.email || "").toLowerCase() !== email);
+
     const updatedUser = await (User.findByIdAndUpdate as any)(
       session.user.id,
       {
         name,
         email,
         mobile,
+        ...(contactChanged && { contactChangedAt: new Date() }),
         // Reset verification flags if email/mobile changed
         ...(existingUser?.email !== email && { emailVerified: false }),
         ...(existingUser?.mobile !== mobile && { mobileVerified: false }),

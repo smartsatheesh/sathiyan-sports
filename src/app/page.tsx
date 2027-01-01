@@ -46,7 +46,7 @@ import FacilitiesShowcase from "./components/landing/FacilitiesShowcase";
 import BookingChamps, { ChampCard } from "./components/landing/BookingChamps";
 import AttendanceLive, { useAttendanceLive } from "./components/landing/AttendanceLive";
 import { useSiteSettings } from "./hooks/useSiteSettings";
-import { courtPriceLabel, getCourt, waNumber } from "./lib/pricing";
+import { courtHourlyPrice, courtPriceLabel, getCourt, waNumber } from "./lib/pricing";
 
 // three.js only loads in the browser, after the page text is on screen
 const HeroScene = dynamic(() => import("./components/landing/HeroScene"), { ssr: false });
@@ -404,6 +404,7 @@ function SathiyanHome() {
           {SPORTS.map((s) => {
             const court = getCourt(settings, s.court);
             if (court && !court.active) return null;
+            const price = court ? courtHourlyPrice(court, "weekday") : null;
             return (
               <Grid item xs={12} sm={6} md={4} lg={2.4} key={s.name}>
                 <Card sx={{ height: "100%", borderRadius: 4, overflow: "hidden", boxShadow: "0 8px 30px rgba(7,26,46,0.08)" }}>
@@ -417,9 +418,14 @@ function SathiyanHome() {
                       <Typography variant="body2" color="text.secondary" sx={{ mb: 2, minHeight: 40 }}>{s.blurb}</Typography>
                       {court && (
                         <Box>
-                          <Typography sx={{ fontWeight: 900, fontSize: "1.15rem", lineHeight: 1.3 }}>
-                            {courtPriceLabel(court, "weekday")}
-                          </Typography>
+                          {/* the hourly price is the headline, also where weekdays are booked 2 hours at a time */}
+                          <Box data-testid="price-per-hour" sx={{ display: "inline-flex", alignItems: "baseline", flexWrap: "wrap", columnGap: 0.75, px: 1.25, py: 0.5, mb: 0.75, borderRadius: 2, bgcolor: `${s.color}1f`, borderLeft: `4px solid ${s.color}` }}>
+                            <Typography component="span" sx={{ fontWeight: 900, fontSize: "1.6rem", lineHeight: 1.2 }}>{price!.amount}</Typography>
+                            <Typography component="span" sx={{ fontWeight: 800, fontSize: "0.95rem" }}>{price!.unit}</Typography>
+                          </Box>
+                          {price!.note && (
+                            <Typography variant="body2" color="text.secondary" data-testid="price-note">{price!.note}</Typography>
+                          )}
                           {court.weekend !== court.weekday && (
                             <Typography variant="body2" color="text.secondary">
                               Fri–Sun & holidays: {courtPriceLabel(court, "weekend")}

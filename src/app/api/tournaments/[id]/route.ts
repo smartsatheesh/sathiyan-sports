@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { canEditTournaments } from "@/app/lib/roles";
+import { canEditTournaments, canManageTournaments } from "@/app/lib/roles";
+import { PUBLIC_PLAYER_FIELDS } from "@/app/lib/tournamentPublic";
 import { connectToMongoose } from '../../../server/mongodb';
 import Tournament from '../../../models/Tournament';
 import Player from '../../../models/Player';
@@ -7,6 +8,8 @@ import Match from '../../../models/Match';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../lib/authConfig';
 import { sessionUser } from '@/app/lib/roles.server';
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 export async function GET(
   request: NextRequest,
@@ -15,8 +18,12 @@ export async function GET(
   try {
     await connectToMongoose();
 
-    const tournament = await (Tournament.findById as any)(params.id)
-      .populate('createdBy', 'name email');
+    // Anyone may read a tournament and who plays in it; who set it up and the registrants'
+    // phone numbers, emails and payments are for staff (this route once gave them to everyone).
+    const staff = (await requireRole(canManageTournaments)).ok;
+    const tournament = staff
+      ? await (Tournament.findById as any)(params.id).populate('createdBy', 'name')
+      : await (Tournament.findById as any)(params.id).select('-createdBy');
 
     if (!tournament) {
       return NextResponse.json(
@@ -26,9 +33,9 @@ export async function GET(
     }
 
     // Get registered players
-    const players = await (Player.find as any)({ tournamentId: params.id })
-      .populate('userId', 'name email phone')
-      .sort({ registeredAt: 1 });
+    const players = staff
+      ? await (Player.find as any)({ tournamentId: params.id }).populate('userId', 'name email phone').sort({ registeredAt: 1 })
+      : await (Player.find as any)({ tournamentId: params.id }).select(PUBLIC_PLAYER_FIELDS).sort({ registeredAt: 1 });
 
     // Get matches
     const matches = await (Match.find as any)({ tournamentId: params.id })
@@ -68,6 +75,9 @@ export async function PUT(
   request: NextRequest,
   { params }: { params: { id: string } }
 ) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     const session = await getServerSession(authOptions);
     
@@ -149,6 +159,9 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: { id: string } }
 ) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     const session = await getServerSession(authOptions);
     

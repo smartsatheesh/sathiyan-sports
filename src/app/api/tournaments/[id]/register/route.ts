@@ -6,6 +6,9 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../lib/authConfig';
 import { sessionUser } from '@/app/lib/roles.server';
 import { entryFee } from '@/app/lib/tournamentSports';
+import { canManageTournaments } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
+import { PUBLIC_PLAYER_FIELDS } from "@/app/lib/tournamentPublic";
 
 export async function POST(
   request: NextRequest,
@@ -130,9 +133,11 @@ export async function GET(
   try {
     await connectToMongoose();
 
-    const players = await (Player.find as any)({ tournamentId: params.id })
-      .populate('userId', 'name email phone')
-      .sort({ registeredAt: 1 });
+    // names for everyone; phone numbers, emails and payments for staff only
+    const staff = (await requireRole(canManageTournaments)).ok;
+    const players = staff
+      ? await (Player.find as any)({ tournamentId: params.id }).populate('userId', 'name email phone').sort({ registeredAt: 1 })
+      : await (Player.find as any)({ tournamentId: params.id }).select(PUBLIC_PLAYER_FIELDS).sort({ registeredAt: 1 });
 
     return NextResponse.json({
       success: true,

@@ -4,8 +4,13 @@ import { authOptions } from "../../../lib/authConfig";
 import { connectToMongoose } from "@/app/server/mongodb";
 import User from "@/app/models/User";
 import { sessionUser } from '@/app/lib/roles.server';
+import { isStaff } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 export async function GET(request: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isStaff);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     // Check authentication and admin access
     const session = await getServerSession(authOptions);

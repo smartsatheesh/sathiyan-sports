@@ -1,8 +1,8 @@
 import { getToken } from "next-auth/jwt";
 import { NextRequest, NextResponse } from "next/server";
-import { checkRateLimit } from "@/app/lib/rateLimit";
+import { checkRateLimit, clientKeys } from "@/app/lib/rateLimit";
 import { DEFAULT_CLUB, isDefaultClub } from "@/app/lib/clubs";
-import { isPreviewHost, TENANT_COOKIE, TENANT_HEADER, tenantFromHost } from "@/app/lib/tenant";
+import { isClubSlug, isPartnerPage, isPreviewHost, TENANT_COOKIE, TENANT_HEADER, tenantFromHost } from "@/app/lib/tenant";
 
 // Central access control. Route handlers may still do their own checks, but every
 // sensitive path is guarded here first so a forgotten check can't expose data.
@@ -91,11 +91,6 @@ const PAGE_RULES: Rule[] = [
   { pattern: /^\/(my-bookings|profile|review|s3\/enrolled|performance)(\/|$)/, access: "user" },
 ];
 
-// Pages a partner club's site offers today (memberships, fees, attendance and its admin).
-// Everything else — court booking, tournaments, shop, AI coach — is Sathiyan-only until it is
-// scoped per club, so on a club subdomain those paths go back to the club's home page.
-const PARTNER_PAGES = /^\/($|auth\/|register|pay\/|profile|attendance|club\/|admin\/?$|admin\/(fees|payments|club|settings|password-resets)(\/|$)|about|contact)/;
-
 function findRule(rules: Rule[], pathname: string, method: string): Rule | undefined {
   return rules.find(
     (r) => r.pattern.test(pathname) && (!r.methods || r.methods.includes(method))
@@ -112,31 +107,62 @@ function isAllowed(access: Access, role: string | undefined): boolean {
   return role === "admin";
 }
 
-/** The club this request is for: a club subdomain, else (on preview hosts) ?club= / the preview cookie, else Sathiyan. */
-function resolveTenant(req: NextRequest): { slug: string; setCookie?: string } {
+interface Tenant {
+  slug: string;
+  /** Chosen by the preview cookie / ?club= on the main site, not by the host name */
+  preview?: boolean;
+  /** Value to store in the preview cookie with this response */
+  setCookie?: string;
+}
+
+/**
+ * The club this request is for: a club subdomain, else (on preview hosts, which include the main
+ * site) the preview a visitor switched on with `?club=<slug>` on a PAGE, else Sathiyan.
+ * `?club=` on an API call is that API's own parameter (the fee board and Verify payments send
+ * the club they are listing) and never switches the site: it once did, so looking at a partner
+ * club's fees turned the owner's whole site into that club's for a day and every Sathiyan page
+ * (Book a slot, Bookings & members) went back to the home page.
+ */
+function resolveTenant(req: NextRequest, isApi: boolean): Tenant {
   const host = req.headers.get("host");
   const fromHost = tenantFromHost(host);
   if (fromHost) return { slug: fromHost };
   if (isPreviewHost(host)) {
-    const wanted = req.nextUrl.searchParams.get("club");
+    const wanted = isApi ? null : req.nextUrl.searchParams.get("club");
     if (wanted !== null) {
       const slug = wanted.toLowerCase() || DEFAULT_CLUB;
-      return { slug, setCookie: slug };
+      if (isClubSlug(slug)) return { slug, preview: !isDefaultClub(slug), setCookie: slug };
     }
     const cookie = req.cookies.get(TENANT_COOKIE)?.value;
-    if (cookie && /^[a-z0-9-]{2,40}$/.test(cookie)) return { slug: cookie };
+    if (cookie && isClubSlug(cookie) && !isDefaultClub(cookie)) return { slug: cookie, preview: true };
   }
   return { slug: DEFAULT_CLUB };
+}
+
+/**
+ * A page the browser is really opening (address bar, reload, an ordinary link) — not the
+ * router's own fetches, which also load pages ahead of a click. Next removes its router headers
+ * before the middleware runs, so the browser's own headers tell the two apart.
+ */
+function isPageLoad(req: NextRequest): boolean {
+  const dest = req.headers.get("sec-fetch-dest");
+  if (dest) return dest === "document";
+  return (req.headers.get("accept") || "").includes("text/html");
 }
 
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
   const isApi = pathname.startsWith("/api/");
-  const tenant = resolveTenant(req);
+  let tenant = resolveTenant(req, isApi);
 
-  // Partner-club sites only show the parts that work per club
-  if (!isApi && !isDefaultClub(tenant.slug) && !PARTNER_PAGES.test(pathname)) {
-    return NextResponse.redirect(new URL("/", req.url));
+  // Partner-club sites only show the parts that work per club: everything else (court booking,
+  // tournaments, shop, AI coach, the owner's pages) goes back to the club's home page.
+  if (!isApi && !isDefaultClub(tenant.slug) && !isPartnerPage(pathname)) {
+    if (!tenant.preview) return NextResponse.redirect(new URL("/", req.url));
+    // On the main site a club is only being previewed, and Sathiyan's own pages must always
+    // open: the page is served as Sathiyan's, and the preview ends when it is really opened
+    // (a link followed inside the site is reloaded once by TenantProvider's PreviewSync).
+    tenant = { slug: DEFAULT_CLUB, ...(isPageLoad(req) && { setCookie: DEFAULT_CLUB }) };
   }
 
   // Admins and club admins register members at the desk, many in a row from one phone
@@ -145,8 +171,17 @@ export async function middleware(req: NextRequest) {
     ["admin", "club_admin"].includes(String((await getToken({ req, secret: process.env.NEXTAUTH_SECRET }))?.role || ""));
 
   if (isApi && !deskRegistration) {
-    const ip = req.ip || req.headers.get("x-forwarded-for")?.split(",")[0].trim() || "unknown";
-    const { limited, retryAfterSec } = checkRateLimit(pathname, req.method, ip);
+    // counted under the caller's address and, when the caller sent its own forwarded-for
+    // header, under the address the platform added (see clientKeys)
+    let limited = false;
+    let retryAfterSec = 0;
+    for (const { key, room } of clientKeys(req.headers.get("x-forwarded-for"), req.ip)) {
+      const result = checkRateLimit(pathname, req.method, key, room);
+      if (result.limited) {
+        limited = true;
+        retryAfterSec = Math.max(retryAfterSec, result.retryAfterSec);
+      }
+    }
     if (limited) {
       return NextResponse.json(
         { success: false, error: "Too many requests. Please try again later." },
@@ -189,6 +224,8 @@ export async function middleware(req: NextRequest) {
 }
 
 export const config = {
-  // Every page and API (the tenant header must reach all of them); skip static files
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\.(?:png|jpg|jpeg|gif|svg|ico|webp|css|js|map|txt|xml|json|woff2?)$).*)"],
+  // Every page and API (the tenant header must reach all of them); skip static files — but never
+  // an API path: "/api/admin/users/<id>.json" looks like a file and once went round every rule
+  // and limit here, straight to the handler.
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\.(?:png|jpg|jpeg|gif|svg|ico|webp|css|js|map|txt|xml|json|woff2?)$).*)", "/api/:path*"],
 };

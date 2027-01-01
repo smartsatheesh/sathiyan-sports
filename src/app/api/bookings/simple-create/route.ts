@@ -4,7 +4,8 @@ import Booking from '@/app/models/Booking';
 import { getServerSession } from 'next-auth/next';
 import { authOptions } from '@/app/lib/authConfig';
 import { addDaysFromISTDayStart, getISTDayStart, getISTTodayStart, toISTDateString } from '@/app/lib/istDate';
-import { endedSlot, slotStartMin } from '@/app/lib/bookingSlots';
+import { endedSlot, isHalfHourSlot } from '@/app/lib/bookingSlots';
+import { isStaff } from '@/app/lib/roles';
 import { findBlockingConflicts } from '@/app/lib/bookingConflicts';
 import { getSiteSettings } from '@/app/lib/settings.server';
 import { bookingPeople, bookingRuleError, calculateBookingPrice, DECORATION_KEY, EVENTS_SPORT, extraFor, getCourt } from '@/app/lib/pricing';
@@ -62,7 +63,15 @@ const TIME_PASSED = 'That time has already passed. Please choose a later time.';
 // Every sport is booked in half-hour slots ("18:00 - 18:30"). Anything else — a page left open
 // from before functions moved to start + length — would be priced and blocked wrongly.
 const STALE_PAGE = 'Please refresh the page and choose the time again.';
-const badSlot = (slots: string[]) => slots.some((slot) => slotStartMin(slot) === null);
+const badSlot = (slots: string[]) => slots.some((slot) => typeof slot !== 'string' || !isHalfHourSlot(slot));
+// A play date is a calendar day, "2027-01-09". A full timestamp would be priced as one day
+// (its first ten characters) and stored as another (the India day it falls on).
+const badDate = (value: unknown) => typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value);
+const BAD_DATE = 'Please choose the date again.';
+// the customer's name and number are short pieces of text: they are shown to the owner and the
+// name can appear on the home page's "Booking champs" board
+const badCustomer = (c: any) => [c?.name, c?.phone, c?.email ?? ''].some((v) => typeof v !== 'string' || v.length > 120 || /[<>]/.test(v));
+const BAD_CUSTOMER = 'Please check the name, phone number and email';
 const EVENT_TYPES: string[] = (Booking as any).schema.path('eventType').enumValues;
 const newReference = (prefix: string) => `${prefix}_${Date.now()}_${Math.random().toString(36).substr(2, 6).toUpperCase()}`;
 
@@ -87,14 +96,18 @@ async function createGroupBooking(opts: {
   /** a discount the owner gives on the whole group; shared between the courts */
   discount?: unknown;
   paymentReference?: string;
+  /** the signed-in customer's own account (never a staff account booking for someone) */
+  bookedBy?: string;
 }) {
   const { sport, date, customerInfo, isAdmin } = opts;
+  if (badDate(date)) return NextResponse.json({ success: false, message: BAD_DATE }, { status: 400 });
   if (sport !== 'Shuttle Badminton') {
     return NextResponse.json({ success: false, message: 'Only badminton courts can be booked together' }, { status: 400 });
   }
   if (!date || !customerInfo?.name || !customerInfo?.phone) {
     return NextResponse.json({ success: false, message: 'Missing required booking information' }, { status: 400 });
   }
+  if (badCustomer(customerInfo)) return NextResponse.json({ success: false, message: BAD_CUSTOMER }, { status: 400 });
 
   const lines: GroupLine[] = [];
   for (const raw of opts.rawLines) {
@@ -213,6 +226,7 @@ async function createGroupBooking(opts: {
       customerName: customerInfo.name,
       customerEmail: customerInfo.email,
       customerPhone: customerInfo.phone,
+      ...(opts.bookedBy && { userId: opts.bookedBy }),
       totalAmount: prices[i] - discounts[i],
       ...(discounts[i] > 0 && { discount: discounts[i] }),
       paymentStatus: 'pending',
@@ -266,6 +280,9 @@ export async function POST(request: NextRequest) {
     await connectToMongoose();
     const session = await getServerSession(authOptions);
     const isAdmin = session?.user?.role === 'admin';
+    // A customer's own booking carries their account, which is what "My bookings" goes by. The
+    // desk books for other people, so a staff account is never recorded as the customer.
+    const bookedBy = session?.user?.id && !isStaff(session.user.role) ? String(session.user.id) : undefined;
 
     const body = await request.json();
     if (Array.isArray(body.lines)) {
@@ -278,6 +295,7 @@ export async function POST(request: NextRequest) {
         requestedPrice: body.totalPrice,
         discount: body.discount,
         paymentReference: body.paymentReference,
+        bookedBy,
       });
     }
     const { 
@@ -310,6 +328,10 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
+    if (badDate(date) || (requestedNextDayDate !== undefined && requestedNextDayDate !== null && requestedNextDayDate !== '' && badDate(requestedNextDayDate))) {
+      return NextResponse.json({ success: false, message: BAD_DATE }, { status: 400 });
+    }
+    if (badCustomer(customerInfo)) return NextResponse.json({ success: false, message: BAD_CUSTOMER }, { status: 400 });
 
     const parsedSlots = parseTimeSlots(timeSlot, timeSlots);
     const parsedNextDaySlots = parseTimeSlots(undefined, nextDayTimeSlots);
@@ -446,6 +468,7 @@ export async function POST(request: NextRequest) {
         customerName: customerInfo.name,
         customerEmail: customerInfo.email,
         customerPhone: customerInfo.phone,
+        ...(bookedBy && { userId: bookedBy }),
         totalAmount: totalPrice,
         ...(discount > 0 && { discount }),
         paymentStatus: 'pending',
@@ -533,6 +556,7 @@ export async function POST(request: NextRequest) {
       customerName: customerInfo.name,
       customerEmail: customerInfo.email,
       customerPhone: customerInfo.phone,
+      ...(bookedBy && { userId: bookedBy }),
       totalAmount: totalPrice,
       ...(discount > 0 && { discount }),
       paymentStatus: 'pending', // Payment can be collected later after customer plays

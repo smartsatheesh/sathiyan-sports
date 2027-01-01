@@ -1,8 +1,13 @@
 import { NextResponse } from 'next/server';
 import { connectToMongoose } from '@/app/server/mongodb';
 import Attendance from '@/app/models/Attendance';
+import { isStaff } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 export async function POST(request: Request) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isStaff);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     await connectToMongoose();
     

@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { connectToMongoose } from "@/app/server/mongodb";
 import User from "../../../../../models/User";
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 // GET - Fetch a user's registered slots
 export async function GET(req: NextRequest, { params }: { params: { userId: string } }) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     await connectToMongoose();
 
@@ -47,6 +52,9 @@ export async function GET(req: NextRequest, { params }: { params: { userId: stri
 
 // POST - Add registered slots to a user
 export async function POST(req: NextRequest, { params }: { params: { userId: string } }) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     await connectToMongoose();
 
@@ -145,6 +153,9 @@ export async function POST(req: NextRequest, { params }: { params: { userId: str
 
 // DELETE - Remove a registered slot from a user
 export async function DELETE(req: NextRequest, { params }: { params: { userId: string } }) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     await connectToMongoose();
 

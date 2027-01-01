@@ -3,12 +3,17 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../lib/authConfig';
 import { connectToMongoose } from '@/app/server/mongodb';
 import User from "../../../models/User";
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 // Force dynamic rendering for this route
 export const dynamic = 'force-dynamic';
 
 // GET - Fetch all users (for admin)
 export async function GET(req: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     await connectToMongoose();
 

@@ -3,11 +3,16 @@ import { canEditTournaments } from "@/app/lib/roles";
 import { MongoClient, ObjectId } from 'mongodb';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../lib/authConfig';
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 export async function PUT(
   request: Request,
   { params }: { params: { id: string } }
 ) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   console.log(`👤 Updating player ${params.id} with native MongoDB...`);
   
   let client;
@@ -82,6 +87,9 @@ export async function DELETE(
   request: Request,
   { params }: { params: { id: string } }
 ) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   console.log(`🗑️ Deleting player ${params.id}...`);
   
   let client;

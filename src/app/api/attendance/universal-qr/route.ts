@@ -1,9 +1,14 @@
 import { NextResponse } from 'next/server';
 import { SITE_URL } from '@/app/lib/site';
+import { isStaff } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isStaff);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     // A link to the check-in page, so any phone camera opens it straight away. Uses the
     // site's public address (behind Cloud Run's proxy the request URL is the internal

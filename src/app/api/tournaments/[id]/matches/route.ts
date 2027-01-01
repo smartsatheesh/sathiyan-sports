@@ -8,6 +8,8 @@ import { authOptions } from '../../../../lib/authConfig';
 import { sessionUser } from '@/app/lib/roles.server';
 import { categoryOf, categoryQuery } from '@/app/lib/draw';
 import { forgetLiveMatches } from '@/app/lib/tournamentPublic.server';
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 export async function GET(
   request: NextRequest,
@@ -75,6 +77,9 @@ export async function POST(
   request: NextRequest,
   { params }: { params: { id: string } }
 ) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     const session = await getServerSession(authOptions);
     
@@ -183,6 +188,9 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: { id: string } }
 ) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     const session = await getServerSession(authOptions);
     if (!session) return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });

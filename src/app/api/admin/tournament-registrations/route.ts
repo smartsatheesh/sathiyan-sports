@@ -8,6 +8,8 @@ import Player from '../../../models/Player';
 import '../../../models/Tournament';
 import { ALL_EVENT_TYPES } from '../../../lib/tournamentSports';
 import { sessionUser } from '@/app/lib/roles.server';
+import { isOwner, isStaff } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 function escapeCsv(value: unknown): string {
   const text = String(value ?? '');
@@ -18,6 +20,9 @@ function escapeCsv(value: unknown): string {
 }
 
 export async function GET(req: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isStaff);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user) {
@@ -182,6 +187,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user) {
@@ -246,6 +254,9 @@ export async function PATCH(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user) {

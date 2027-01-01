@@ -7,12 +7,17 @@ import { PaymentError } from '@/app/lib/payments.server';
 import { getPublicClub, listPublicClubs, scopeClub } from '@/app/lib/clubs.server';
 import { isDefaultClub } from '@/app/lib/clubs';
 import { defaultReceiver } from '@/app/lib/categories';
+import { isClubStaff } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 export const dynamic = 'force-dynamic';
 
 // Fee board: every subscribed member of one club with paid-till date and due status.
 // Club admins always get their own club; the owner picks one with ?club= (default Sathiyan).
 export async function GET(request: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isClubStaff);
+  if (!roleCheck.ok) return roleCheck.response!;
   const session = await getServerSession(authOptions);
   const club = scopeClub(session?.user, request.nextUrl.searchParams.get('club'));
   if (!club) return NextResponse.json({ success: false, error: 'Forbidden' }, { status: 403 });
@@ -38,6 +43,9 @@ export async function GET(request: NextRequest) {
 
 // Record a fee collected at the desk (cash or UPI already received)
 export async function POST(request: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isClubStaff);
+  if (!roleCheck.ok) return roleCheck.response!;
   const session = await getServerSession(authOptions);
   const body = await request.json().catch(() => ({}));
   const club = scopeClub(session?.user, body.club);

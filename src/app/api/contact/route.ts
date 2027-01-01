@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { connectToMongoose } from "@/app/server/mongodb";
 import Contact from "../../models/Contact";
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 // POST - Create a new contact submission
 export async function POST(req: NextRequest) {
@@ -10,7 +12,6 @@ export async function POST(req: NextRequest) {
     console.log("Contact API: Database connected successfully");
 
     const body = await req.json();
-    console.log("Contact API: Received data:", body);
     const { name, email, mobile, message } = body;
 
     // Validation
@@ -21,13 +22,6 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
-
-    console.log("Contact API: Creating contact with data:", {
-      name: name.trim(),
-      email: email.trim().toLowerCase(),
-      mobile: mobile.trim(),
-      message: message.trim(),
-    });
 
     // Create new contact
     const contact = new Contact({
@@ -69,14 +63,17 @@ export async function POST(req: NextRequest) {
   }
 }
 
-// GET - Fetch all contact submissions (for admin)
+// GET - the messages themselves (names, emails, mobiles) are the owner's to read. This route
+// once answered anyone; the admin screen reads them through /api/admin/contacts.
 export async function GET(req: NextRequest) {
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     await connectToMongoose();
 
     const { searchParams } = new URL(req.url);
     const page = parseInt(searchParams.get("page") || "1");
-    const limit = parseInt(searchParams.get("limit") || "10");
+    const limit = Math.min(Math.max(parseInt(searchParams.get("limit") || "10") || 10, 1), 200);
     const status = searchParams.get("status");
 
     const query: any = {};

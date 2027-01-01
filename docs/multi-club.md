@@ -8,7 +8,7 @@ Run service and database as Sathiyan's site. Sathiyan's own site is unchanged.
 
 - `src/middleware.ts` reads the host name: `<slug>.sathiyansports.in` → that club; `www`, the
   bare domain, the run.app address and localhost → Sathiyan. It passes the slug on in the
-  `x-club` request header. On non-club hosts, `?club=<slug>` sets a 24-hour preview cookie so
+  `x-club` request header. On non-club hosts (the main site included), `?club=<slug>` on a page — never on an API call — sets a 24-hour preview cookie so
   a club can be checked before its DNS exists (`?club=sathiyan` switches back).
 - Server code: `getTenant()` / `getTenantSlug()` in `lib/tenant.server.ts` (root layout, route
   handlers via `tenantFromRequest(req)`). Client code: `useTenant()` from

@@ -1,11 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { connectToMongoose } from '@/app/server/mongodb';
 import FitnessEnrollment from '@/app/models/FitnessEnrollment';
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 // In a real application, you would have a FitnessPlan model
 // For now, we'll simulate the API endpoints
 
 export async function GET(request: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     // This would fetch fitness plans from database
     // For now, we'll return the same data structure as in the component

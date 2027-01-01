@@ -4,14 +4,16 @@ import User from "@/app/models/User";
 import { hashResetToken } from "@/app/lib/resetToken.server";
 import bcrypt from "bcryptjs";
 import { passwordError } from "@/app/lib/password";
+import { forgetAccountState, newSessionKey } from "@/app/lib/accountState.server";
 
 export async function POST(request: NextRequest) {
   try {
     const { token, password, resetToken, newPassword } = await request.json();
     
-    // Support both parameter names for compatibility
-    const finalToken = resetToken || token;
-    const finalPassword = newPassword || password;
+    // Support both parameter names for compatibility. Both are plain text, whatever is sent.
+    const asText = (value: unknown) => (typeof value === "string" ? value : "");
+    const finalToken = asText(resetToken) || asText(token);
+    const finalPassword = asText(newPassword) || asText(password);
 
     if (!finalToken || !finalPassword) {
       return NextResponse.json(
@@ -48,11 +50,13 @@ export async function POST(request: NextRequest) {
 
     // Update password and clear reset token fields
     await (User.findByIdAndUpdate as any)(user._id, {
-      $set: { password: hashedPassword, updatedAt: new Date() },
+      // a new session key: whoever was signed in with the old password is signed out
+      $set: { password: hashedPassword, sessionKey: newSessionKey(), updatedAt: new Date() },
       $unset: { resetPasswordToken: 1, resetPasswordExpires: 1, resetRequestedAt: 1 },
     });
+    forgetAccountState(user._id);
 
-    console.log(`✅ Password reset successful for user: ${user.email || user.mobile}`);
+    console.log(`✅ Password reset successful for account ${user.champId || user._id}`);
 
     return NextResponse.json({
       success: true,

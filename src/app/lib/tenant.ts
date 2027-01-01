@@ -10,8 +10,12 @@ import { DEFAULT_CLUB, isDefaultClub } from "./clubs";
 export const BASE_DOMAIN = (process.env.NEXT_PUBLIC_BASE_DOMAIN || "sathiyansports.in").toLowerCase();
 /** Request header the middleware sets so server code knows the tenant. */
 export const TENANT_HEADER = "x-club";
-/** Preview cookie (set with ?club=<slug> on a non-club host) for testing a club before its DNS exists. */
-export const TENANT_COOKIE = "tenant";
+/**
+ * Preview cookie (set with ?club=<slug> on a page of a non-club host) for reaching a club's site
+ * before it has its own address. It was called "tenant" until Jan 2027, when API calls could
+ * set it by accident; the new name leaves every such old cookie ignored from the first request.
+ */
+export const TENANT_COOKIE = "club_preview";
 /** Subdomains that can never be a club. */
 export const RESERVED_SUBDOMAINS = ["www", "api", "app", "admin", "mail", "pay", "shop", "club", "clubs", "static", "cdn"];
 
@@ -28,6 +32,22 @@ export function tenantFromHost(host?: string | null): string | null {
 export function isPreviewHost(host?: string | null): boolean {
   const h = (host || "").toLowerCase().split(":")[0];
   return h === "localhost" || h === "127.0.0.1" || h.endsWith(".run.app") || h.endsWith(".vercel.app") || h === BASE_DOMAIN || h === `www.${BASE_DOMAIN}`;
+}
+
+/** A club slug as it may appear in a host name, a link or the preview cookie. */
+export const isClubSlug = (value?: string | null) => /^[a-z0-9-]{2,40}$/.test(value || "");
+
+// Pages a partner club's site offers today (memberships, fees, attendance and its admin).
+// Everything else — court booking, tournaments, shop, AI coach — is Sathiyan-only until it is
+// scoped per club.
+const PARTNER_PAGES = /^\/($|auth\/|register|pay\/|profile|attendance|club\/|admin\/?$|admin\/(fees|payments|club|settings|password-resets)(\/|$)|about|contact)/;
+export const isPartnerPage = (pathname: string) => PARTNER_PAGES.test(pathname);
+
+/** The club the preview cookie names in a `document.cookie` / Cookie header string, or "". */
+export function previewSlugIn(cookies?: string | null): string {
+  const hit = (cookies || "").split(";").map((c) => c.trim()).find((c) => c.startsWith(`${TENANT_COOKIE}=`));
+  const value = hit ? decodeURIComponent(hit.slice(TENANT_COOKIE.length + 1)) : "";
+  return isClubSlug(value) && !isDefaultClub(value) ? value : "";
 }
 
 /** Public address of a club's site. */

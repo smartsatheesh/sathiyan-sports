@@ -4,6 +4,8 @@ import { connectToMongoose } from "@/app/server/mongodb";
 import User from "@/app/models/User";
 import Subscription from "@/app/models/Subscription";
 import { startOfWeek, endOfWeek, startOfMonth, endOfMonth, format } from "date-fns";
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 interface SlotAnalytics {
   timeSlot: string;
@@ -45,6 +47,9 @@ const COURTS = ['S1', 'S2', 'S3'];
 const DEFAULT_CAPACITY = 6;
 
 export async function POST(req: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     await connectToMongoose();
     const { viewType, date, courts } = await req.json();

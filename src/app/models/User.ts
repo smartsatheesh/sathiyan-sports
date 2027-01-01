@@ -32,6 +32,18 @@ const userSchema = new mongoose.Schema({
     type: String,
     // Required only for custom login, not for social logins
   },
+  // Set when the member changes their own mobile or email on the profile page; cleared when the
+  // owner saves the member. Until then bookings are not matched to them by phone or email
+  // (lib/bookingOwner.server.ts).
+  contactChangedAt: {
+    type: Date,
+  },
+  // Changes with every new password: a session signed in before that is ended
+  // (lib/accountState.server.ts). Never part of a query's answer unless asked for by name.
+  sessionKey: {
+    type: String,
+    select: false,
+  },
   role: {
     type: String,
     default: "customer",

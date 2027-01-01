@@ -5,6 +5,8 @@ import { connectToMongoose } from "@/app/server/mongodb";
 import Club from "@/app/models/Club";
 import { ClubError, cleanClubInput, invalidatePublicClub } from "@/app/lib/clubs.server";
 import { isClubAdmin } from "@/app/lib/clubs";
+import { isClubStaff } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 export const dynamic = "force-dynamic";
 
@@ -17,12 +19,18 @@ async function ownClub() {
 }
 
 export async function GET() {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isClubStaff);
+  if (!roleCheck.ok) return roleCheck.response!;
   const club = await ownClub();
   if (!club) return NextResponse.json({ success: false, error: "Only club admins have a club here" }, { status: 404 });
   return NextResponse.json({ success: true, club: { ...club.toObject(), logoUrl: club.hasLogo ? `/api/clubs/${club.slug}/logo?v=${new Date(club.updatedAt || 0).getTime()}` : null } });
 }
 
 export async function PUT(request: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isClubStaff);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     const club = await ownClub();
     if (!club) throw new ClubError("Club not found", 404);

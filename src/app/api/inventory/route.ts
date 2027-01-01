@@ -4,6 +4,8 @@ import { authOptions } from '@/app/lib/authConfig';
 import { connectToMongoose } from '@/app/server/mongodb';
 import Inventory from '@/app/models/Inventory';
 import { dropLegacyIndexes, inventoryError, parseProduct } from '@/app/lib/inventory.server';
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 export const dynamic = 'force-dynamic';
 
@@ -38,6 +40,9 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   const session = await getServerSession(authOptions);
   if (session?.user?.role !== 'admin') {
     return NextResponse.json({ success: false, error: 'Admin access required' }, { status: 403 });

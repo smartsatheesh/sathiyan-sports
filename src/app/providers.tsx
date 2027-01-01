@@ -49,10 +49,12 @@ const baseTheme = createTheme({
 
 interface ProvidersProps {
   tenant: PublicClub;
+  /** The club the request asked for (differs from `tenant` only when there is no such club) */
+  requested?: string;
   children: React.ReactNode;
 }
 
-export default function Providers({ tenant, children }: ProvidersProps) {
+export default function Providers({ tenant, requested, children }: ProvidersProps) {
   const theme = useMemo(
     () =>
       tenant.isDefault
@@ -82,7 +84,7 @@ export default function Providers({ tenant, children }: ProvidersProps) {
   }, [tenant]);
   return (
     <SessionProvider>
-      <TenantProvider tenant={tenant}>
+      <TenantProvider tenant={tenant} requested={requested}>
         <ThemeProvider theme={theme}>
           <CssBaseline />
           {children}

@@ -1,6 +1,12 @@
 import { NextResponse } from 'next/server';
 import { MongoClient } from 'mongodb';
 
+// Read on every request. Without this line Next runs a GET that takes no request once, at build
+// time, and serves that answer from then on: the list was frozen per server instance (a new
+// tournament showed up on the public pages only after a restart), and a build on a developer's
+// machine baked whatever database that machine pointed at into the site.
+export const dynamic = 'force-dynamic';
+
 // Simple tournaments API using native MongoDB driver
 export async function GET() {
   console.log('🎯 Fetching tournaments with native MongoDB...');

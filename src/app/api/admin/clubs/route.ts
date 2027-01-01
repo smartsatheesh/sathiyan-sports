@@ -5,11 +5,16 @@ import User from "@/app/models/User";
 import { ClubError, cleanClubInput, invalidatePublicClub, listClubDocs } from "@/app/lib/clubs.server";
 import { invalidateSettings, settingsKeyFor } from "@/app/lib/settings.server";
 import { slugify } from "@/app/lib/clubs";
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 export const dynamic = "force-dynamic";
 
 // Owner only (middleware): every partner club with its admins and member count
 export async function GET() {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   await connectToMongoose();
   const clubs = await listClubDocs(true);
   const slugs = clubs.map((c: any) => c.slug);
@@ -32,6 +37,9 @@ export async function GET() {
 
 // Create a club
 export async function POST(request: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     const body = await request.json();
     const data = cleanClubInput({ ...body, slug: body.slug || slugify(body.name || "") }, true);

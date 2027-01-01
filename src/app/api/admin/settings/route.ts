@@ -6,6 +6,8 @@ import { getClubSettings, invalidatePublicClub, scopeClub } from '@/app/lib/club
 import { tenantFromRequest } from '@/app/lib/tenant.server';
 import { isDefaultClub } from '@/app/lib/clubs';
 import { withDefaults } from '@/app/lib/pricing';
+import { isClubStaff } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 export const dynamic = 'force-dynamic';
 
@@ -18,6 +20,9 @@ async function clubFor(request: NextRequest) {
 }
 
 export async function GET(request: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isClubStaff);
+  if (!roleCheck.ok) return roleCheck.response!;
   const { club } = await clubFor(request);
   if (!club) return NextResponse.json({ success: false, error: 'Admin access required' }, { status: 403 });
   const settings = await getClubSettings(club);
@@ -25,6 +30,9 @@ export async function GET(request: NextRequest) {
 }
 
 export async function PUT(request: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isClubStaff);
+  if (!roleCheck.ok) return roleCheck.response!;
   const { session, club } = await clubFor(request);
   if (!session || !club) return NextResponse.json({ success: false, error: 'Admin access required' }, { status: 403 });
 

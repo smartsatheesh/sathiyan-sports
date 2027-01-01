@@ -7,6 +7,8 @@ import Match from '../../models/Match';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../lib/authConfig';
 import { sessionUser } from '@/app/lib/roles.server';
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 export async function GET(request: NextRequest) {
   try {
@@ -26,8 +28,9 @@ export async function GET(request: NextRequest) {
       query.status = status;
     }
 
+    // the public list never says which account set a tournament up
     const tournaments = await (Tournament.find as any)(query)
-      .populate('createdBy', 'name email')
+      .select('-createdBy')
       .sort({ startDate: -1 });
 
     return NextResponse.json({
@@ -48,6 +51,9 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     const session = await getServerSession(authOptions);
     

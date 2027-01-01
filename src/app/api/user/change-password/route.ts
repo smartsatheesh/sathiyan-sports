@@ -4,6 +4,8 @@ import { authOptions } from "@/app/lib/authConfig";
 import { connectToMongoose } from "@/app/server/mongodb";
 import User from "@/app/models/User";
 import bcrypt from "bcryptjs";
+import { passwordError } from "@/app/lib/password";
+import { forgetAccountState, newSessionKey } from "@/app/lib/accountState.server";
 
 export async function PUT(request: NextRequest) {
   try {
@@ -13,7 +15,10 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
     }
 
-    const { currentPassword, newPassword } = await request.json();
+    const body = await request.json().catch(() => ({}));
+    const asText = (value: unknown) => (typeof value === "string" ? value : "");
+    const currentPassword = asText(body?.currentPassword);
+    const newPassword = asText(body?.newPassword);
 
     // Validation
     if (!currentPassword || !newPassword) {
@@ -23,11 +28,10 @@ export async function PUT(request: NextRequest) {
       );
     }
 
-    if (newPassword.length < 6) {
-      return NextResponse.json(
-        { message: "New password must be at least 6 characters long" },
-        { status: 400 }
-      );
+    // the one password rule of the app (lib/password.ts)
+    const problem = passwordError(newPassword);
+    if (problem) {
+      return NextResponse.json({ message: problem }, { status: 400 });
     }
 
     await connectToMongoose();
@@ -67,14 +71,20 @@ export async function PUT(request: NextRequest) {
     const saltRounds = 12;
     const hashedNewPassword = await bcrypt.hash(newPassword, saltRounds);
 
-    // Update password
+    // Update password. The new session key signs out every other device that was signed in
+    // with the old password; this device is handed the key and stays signed in (the page passes
+    // it to the session with `update({ sessionKey })`).
+    const sessionKey = newSessionKey();
     await (User.findByIdAndUpdate as any)(session.user.id, {
       password: hashedNewPassword,
+      sessionKey,
     });
+    forgetAccountState(session.user.id);
 
     return NextResponse.json({
       success: true,
       message: "Password changed successfully",
+      sessionKey,
     });
   } catch (error) {
     console.error("Password change error:", error);

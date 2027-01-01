@@ -46,7 +46,7 @@ export async function POST(request: Request) {
     }
 
     // Verify mobile number if provided
-    if (mobile && user.mobile && user.mobile !== mobile) {
+    if (mobile && user.mobile && user.mobile !== String(mobile)) {
       return NextResponse.json(
         { success: false, message: 'Mobile number does not match our records.' },
         { status: 400 }
@@ -56,7 +56,8 @@ export async function POST(request: Request) {
     const today = istToday();
     const name = firstName(user.name) || user.name;
     const info = new Map([[upperChampId, { champId: upperChampId, name: user.name, sport: user.preferredSport || '', champType: user.champType || '', subscribed: user.subscribed === 'yes', userId: String(user._id) }]]);
-    const person = { champId: upperChampId, name: user.name, mobile: user.mobile };
+    // never the mobile number: a ChampID is easy to guess, and the answer goes to whoever sent it
+    const person = { champId: upperChampId, name: user.name };
 
     // A check-in is live for two hours. An older open session (a morning scan with no
     // check-out) is closed at check-in + 2 h, and this scan counts as one after a completed

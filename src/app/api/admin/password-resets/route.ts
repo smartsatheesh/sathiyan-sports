@@ -4,6 +4,8 @@ import { connectToMongoose } from '@/app/server/mongodb';
 import User from '@/app/models/User';
 import { newResetToken } from '@/app/lib/resetToken.server';
 import { SITE_URL } from '@/app/lib/fees.server';
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 export const dynamic = 'force-dynamic';
 
@@ -11,6 +13,9 @@ const LINK_HOURS = 24;
 
 // GET: open reset requests (last 7 days), or ?q= to find any member
 export async function GET(request: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   await connectToMongoose();
   const q = (request.nextUrl.searchParams.get('q') || '').trim();
   const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -29,6 +34,9 @@ export async function GET(request: NextRequest) {
 
 // POST { userId }: create a one-time reset link for the admin to send on WhatsApp
 export async function POST(request: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   const { userId } = await request.json();
   if (!mongoose.isValidObjectId(userId)) {
     return NextResponse.json({ success: false, error: 'Invalid member' }, { status: 400 });

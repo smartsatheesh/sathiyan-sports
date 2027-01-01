@@ -10,6 +10,8 @@ import { isLiveSession, sessionEndsAt } from '@/app/lib/attendance';
 import { invalidateAttendanceCache } from '@/app/lib/attendance.server';
 import { clubFilter, DEFAULT_CLUB } from '@/app/lib/clubs';
 import { CLASS_SPORTS } from '@/app/lib/pricing';
+import { isStaff } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 // Sports and classes always offered in the filter, even before anyone has signed up for them
 const COACHED = ['Cricket', 'Football', 'Shuttle Badminton', ...CLASS_SPORTS];
@@ -18,6 +20,9 @@ export const dynamic = 'force-dynamic';
 
 // GET - Fetch students for attendance marking
 export async function GET(req: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isStaff);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     const session = await getServerSession(authOptions);
 
@@ -146,6 +151,9 @@ export async function GET(req: NextRequest) {
 
 // POST - Mark attendance for students
 export async function POST(req: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isStaff);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     const session = await getServerSession(authOptions);
 

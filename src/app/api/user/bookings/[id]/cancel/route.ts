@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/app/lib/authConfig";
-import { connectToMongoose } from "@/app/server/mongodb";
 import Booking from "@/app/models/Booking";
+import mongoose from "mongoose";
+import { ownBookingsFilter } from "@/app/lib/bookingOwner.server";
 
 export async function PUT(
   request: NextRequest,
@@ -17,18 +18,9 @@ export async function PUT(
 
     const bookingId = params.id;
 
-    await connectToMongoose();
-
-    // Find the booking and verify ownership
-    const booking = await (Booking.findOne as any)({
-      _id: bookingId,
-      // an empty email or mobile must never match other people's bookings
-      $or: [
-        { userId: session.user.id },
-        ...(session.user.email ? [{ customerEmail: session.user.email }] : []),
-        ...(session.user.mobile ? [{ customerPhone: session.user.mobile }] : []),
-      ]
-    });
+    // only a booking that is this account's own (lib/bookingOwner.server.ts)
+    const mine = mongoose.isValidObjectId(bookingId) ? await ownBookingsFilter(session.user.id) : null;
+    const booking = mine ? await (Booking.findOne as any)({ $and: [{ _id: bookingId }, mine] }) : null;
 
     if (!booking) {
       return NextResponse.json(

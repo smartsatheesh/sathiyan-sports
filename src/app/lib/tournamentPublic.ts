@@ -31,3 +31,9 @@ export function publicMatch(match: any) {
     tournamentId: match.tournamentId.toString(),
   };
 }
+
+/**
+ * What anyone may read about a registration: who plays, in what, for which club. Phone numbers,
+ * emails, fees, payment references and the linked account are staff-only.
+ */
+export const PUBLIC_PLAYER_FIELDS = "name category clubName partner partnerName teamName eventType sex registeredAt tournamentId";

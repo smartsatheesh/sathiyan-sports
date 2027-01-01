@@ -12,11 +12,16 @@ import { defaultClubRounds, sportRules } from '../../../../lib/tournamentSports'
 import { PartialDraw, categoryOf, categoryQuery, clubRoundsOf, drawTeams, fixtureNameFor, groupContents, groupNameFor, normalizeGroups, normalizeSeparate, partialDraw, readClubs } from '../../../../lib/draw';
 import { forgetLiveMatches } from '@/app/lib/tournamentPublic.server';
 import { sessionUser } from '@/app/lib/roles.server';
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 export async function POST(
   request: NextRequest,
   { params }: { params: { id: string } }
 ) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user) {

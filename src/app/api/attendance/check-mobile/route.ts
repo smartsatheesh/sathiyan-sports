@@ -28,7 +28,7 @@ export async function POST(request: Request) {
     // Find all users with this mobile number
     const users = await (User.find as any)({ 
       mobile: cleanMobile 
-    }).select('champId name mobile champType email mode flexibleAttendance').lean();
+    }).select('champId name mobile champType mode flexibleAttendance').lean();
 
     if (users.length === 0) {
       return NextResponse.json({
@@ -47,7 +47,6 @@ export async function POST(request: Request) {
         name: user.name,
         mobile: user.mobile,
         champType: user.champType,
-        email: user.email,
         flexibleAttendance: user.mode === 'flexible' || user.flexibleAttendance
       }))
     });

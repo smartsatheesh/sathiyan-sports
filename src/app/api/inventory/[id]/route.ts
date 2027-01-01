@@ -5,6 +5,8 @@ import { authOptions } from '@/app/lib/authConfig';
 import { connectToMongoose } from '@/app/server/mongodb';
 import Inventory from '@/app/models/Inventory';
 import { parseProduct } from '@/app/lib/inventory.server';
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 async function adminOnly(id: string) {
   const session = await getServerSession(authOptions);
@@ -20,6 +22,9 @@ async function adminOnly(id: string) {
 
 // Edit product details (stock changes go through PATCH so they're logged)
 export async function PUT(request: NextRequest, { params }: { params: { id: string } }) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   const { denied } = await adminOnly(params.id);
   if (denied) return denied;
   const [data, error] = parseProduct(await request.json(), { partial: true });
@@ -33,6 +38,9 @@ export async function PUT(request: NextRequest, { params }: { params: { id: stri
 
 // { change: +n | -n, reason } adjusts stock and records it in the history
 export async function PATCH(request: NextRequest, { params }: { params: { id: string } }) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   const { denied, session } = await adminOnly(params.id);
   if (denied) return denied;
   const { change, reason } = await request.json();
@@ -54,6 +62,9 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
 }
 
 export async function DELETE(_request: NextRequest, { params }: { params: { id: string } }) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   const { denied } = await adminOnly(params.id);
   if (denied) return denied;
   await (Inventory.findByIdAndDelete as any)(params.id);

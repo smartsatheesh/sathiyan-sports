@@ -6,8 +6,13 @@ import { decidePayment, PaymentError } from '@/app/lib/payments.server';
 import { connectToMongoose } from '@/app/server/mongodb';
 import Payment from '@/app/models/Payment';
 import { isClubAdmin } from '@/app/lib/clubs';
+import { isClubStaff } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 export async function POST(request: NextRequest, { params }: { params: { id: string } }) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isClubStaff);
+  if (!roleCheck.ok) return roleCheck.response!;
   const session = await getServerSession(authOptions);
   const role = session?.user?.role;
   if (role !== 'admin' && !isClubAdmin(role)) {

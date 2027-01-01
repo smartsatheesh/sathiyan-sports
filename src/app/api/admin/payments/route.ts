@@ -5,10 +5,15 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/authConfig';
 import { clubFilter, isClubAdmin } from '@/app/lib/clubs';
 import { listPublicClubs } from '@/app/lib/clubs.server';
+import { isClubStaff } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isClubStaff);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     const session = await getServerSession(authOptions);
     await connectToMongoose();

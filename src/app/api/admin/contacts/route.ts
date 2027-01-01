@@ -3,9 +3,14 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../lib/authConfig';
 import { connectToMongoose } from '@/app/server/mongodb';
 import Contact from "../../../models/Contact";
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 // GET - Fetch all contacts (for admin)
 export async function GET(req: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     await connectToMongoose();
 
@@ -61,6 +66,9 @@ export async function GET(req: NextRequest) {
 
 // PUT - Update contact status
 export async function PUT(req: NextRequest) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     await connectToMongoose();
 

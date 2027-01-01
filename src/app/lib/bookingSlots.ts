@@ -36,6 +36,19 @@ export function slotStartMin(slot: string): number | null {
 }
 
 /**
+ * True for exactly one half-hour as it is stored: "17:30 - 18:00" ("23:30 - 00:00" is the last
+ * before midnight). A label that only starts like one ("18:00 - 23:30") is not a slot: it would
+ * be priced as half an hour and block nothing after 18:30.
+ */
+export function isHalfHourSlot(slot: string): boolean {
+  const m = /^(\d{2}):(\d{2})\s*-\s*(\d{2}):(\d{2})$/.exec(String(slot || "").trim());
+  if (!m) return false;
+  const start = Number(m[1]) * 60 + Number(m[2]);
+  const end = Number(m[3]) * 60 + Number(m[4]);
+  return start < 1440 && start % 30 === 0 && end === (start + 30) % 1440;
+}
+
+/**
  * Where a stored slot sits on the booking day. `nextDay` says which list it came from: the next
  * calendar day's early hours (00:00–04:30) are positions 38–47; the chosen date's own early hours
  * belong to the previous booking day and have no position here.

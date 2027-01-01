@@ -5,6 +5,9 @@ import { connectToMongoose } from "@/app/server/mongodb";
 import Club from "@/app/models/Club";
 import User from "@/app/models/User";
 import { ClubError, cleanClubInput, invalidatePublicClub } from "@/app/lib/clubs.server";
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
+import { forgetAccountState } from "@/app/lib/accountState.server";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +19,9 @@ const fail = (error: unknown) => {
 
 // Owner only (middleware). Edit a club; the web address and ID prefix are fixed once members exist.
 export async function PUT(request: NextRequest, { params }: { params: { slug: string } }) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     await connectToMongoose();
     const club = await (Club.findOne as any)({ slug: params.slug });
@@ -38,6 +44,9 @@ export async function PUT(request: NextRequest, { params }: { params: { slug: st
 
 // { action: 'addAdmin', name, mobile, password } — a club admin logs in with this mobile + club
 export async function POST(request: NextRequest, { params }: { params: { slug: string } }) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     await connectToMongoose();
     const club = await (Club.findOne as any)({ slug: params.slug }).lean();
@@ -75,10 +84,14 @@ export async function POST(request: NextRequest, { params }: { params: { slug: s
 
 // ?admin=<userId> removes a club admin's access
 export async function DELETE(request: NextRequest, { params }: { params: { slug: string } }) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   const adminId = request.nextUrl.searchParams.get("admin");
   if (!adminId || !mongoose.isValidObjectId(adminId)) return fail(new ClubError("Invalid admin"));
   await connectToMongoose();
   const removed = await (User.findOneAndDelete as any)({ _id: adminId, role: "club_admin", club: params.slug });
+  forgetAccountState(adminId); // their sessions end with the account
   if (!removed) return fail(new ClubError("Admin not found", 404));
   return NextResponse.json({ success: true });
 }

@@ -10,6 +10,8 @@ import { authOptions } from '../../../../../lib/authConfig';
 import { seedKnockoutFromLeague } from '../../../../../lib/leagueSeeding.server';
 import { sessionUser } from '@/app/lib/roles.server';
 import { forgetLiveMatches } from '@/app/lib/tournamentPublic.server';
+import { isOwner, isStaff } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 /** Fixture details only the owner may change; everything else on a match is the score sheet. */
 const FIXTURE_FIELDS = ['round', 'matchNumber', 'player1Name', 'player2Name', 'player1Partner', 'player2Partner', 'courtNumber', 'scheduledTime'];
@@ -60,6 +62,9 @@ export async function PUT(
   request: NextRequest,
   { params }: { params: { id: string; matchId: string } }
 ) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isStaff);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     // ---------------------------------------------------------
     // 1. Check authentication
@@ -432,6 +437,9 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: { id: string; matchId: string } }
 ) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   try {
     const session = await getServerSession(authOptions);
     

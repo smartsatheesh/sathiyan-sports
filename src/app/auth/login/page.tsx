@@ -37,6 +37,7 @@ import Link from 'next/link';
 import { rememberClub, rememberedClub, useClubOptions } from '../../hooks/useClubs';
 import { DEFAULT_CLUB, isDefaultClub } from '../../lib/clubs';
 import { useTenant } from '../../components/TenantProvider';
+import { safeReturnPath } from "@/app/lib/site";
 
 export default function LoginPage() {
   const [formData, setFormData] = useState({
@@ -53,7 +54,8 @@ export default function LoginPage() {
   
   const router = useRouter();
   const searchParams = useSearchParams();
-  const callbackUrl = searchParams.get('callbackUrl') || '/';
+  // only ever a path on this site (lib/site.ts)
+  const callbackUrl = safeReturnPath(searchParams.get('callbackUrl'));
   const explicitCallback = searchParams.has('callbackUrl');
 
   // Members sign in to their own club (default Sathiyan): ?club= from a club page, else the last one used

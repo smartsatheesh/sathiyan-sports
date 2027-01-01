@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/app/lib/authConfig";
-import { connectToMongoose } from "@/app/server/mongodb";
 import Booking from "@/app/models/Booking";
+import { customerBookingFields, ownBookingsFilter } from "@/app/lib/bookingOwner.server";
 
 // Force dynamic rendering for this route
 export const dynamic = 'force-dynamic';
@@ -15,18 +15,10 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
     }
 
-    await connectToMongoose();
-
-    // Find bookings for the current user
-    // Assuming the Booking model has a userId field
-    const bookings = await (Booking.find as any)({ 
-      // an empty email or mobile must never match other people's bookings
-      $or: [
-        { userId: session.user.id },
-        ...(session.user.email ? [{ customerEmail: session.user.email }] : []),
-        ...(session.user.mobile ? [{ customerPhone: session.user.mobile }] : []),
-      ]
-    }).sort({ createdAt: -1 }).lean();
+    // this account's own bookings (lib/bookingOwner.server.ts), with what a customer is shown
+    const mine = await ownBookingsFilter(session.user.id);
+    if (!mine) return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
+    const bookings = await (Booking.find as any)(mine).select(customerBookingFields).sort({ createdAt: -1 }).lean();
 
     return NextResponse.json({
       success: true,

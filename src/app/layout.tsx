@@ -6,7 +6,9 @@ import type { Metadata } from "next";
 import Providers from "./providers";
 import Navbar from "./components/Navbar";
 import ChatbotWidget from "./components/ChatbotWidget";
-import { getTenant } from "./lib/tenant.server";
+import { headers } from "next/headers";
+import { getTenant, getTenantSlug } from "./lib/tenant.server";
+import { tenantFromHost } from "./lib/tenant";
 import { SITE_URL } from "./lib/site";
 
 export const dynamic = "force-dynamic"; // the tenant comes from the request host
@@ -55,6 +57,8 @@ export default async function RootLayout({
 }) {
   const tenant = await getTenant();
   const favicon = tenant.isDefault ? "/icon.png" : tenant.logoUrl || "/club-logo.svg";
+  // A partner club shown on the main site (a preview, not the club's own address): say so, with the way back
+  const previewing = !tenant.isDefault && !tenantFromHost(headers().get("host"));
   return (
     <html lang="en">
       <head>
@@ -67,7 +71,13 @@ export default async function RootLayout({
         
       </head>
       <body className="Arial">
-        <Providers tenant={tenant}>
+        <Providers tenant={tenant} requested={getTenantSlug()}>
+          {previewing && (
+            <div data-testid="club-preview" style={{ background: "#111", color: "#fff", fontSize: 13, lineHeight: 1.4, padding: "6px 12px", textAlign: "center" }}>
+              You are viewing {tenant.name} on the Sathiyan Sports site.{" "}
+              <a href="/?club=sathiyan" style={{ color: "#ffc400", fontWeight: 700, whiteSpace: "nowrap" }}>Back to Sathiyan Sports</a>
+            </div>
+          )}
           <Navbar />
           <Suspense fallback={<div>Loading...</div>}>{children}</Suspense>
           {tenant.isDefault && <ChatbotWidget />}

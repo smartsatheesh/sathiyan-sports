@@ -5,6 +5,8 @@ import { authOptions } from '@/app/lib/authConfig';
 import { connectToMongoose } from '@/app/server/mongodb';
 import Expense from '@/app/models/Expense';
 import { parseExpense } from '@/app/lib/expenses.server';
+import { isOwner } from "@/app/lib/roles";
+import { requireRole } from "@/app/lib/roles.server";
 
 async function guard(id: string) {
   const session = await getServerSession(authOptions);
@@ -19,6 +21,9 @@ async function guard(id: string) {
 }
 
 export async function PUT(request: NextRequest, { params }: { params: { id: string } }) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   const { error: denied, session } = await guard(params.id);
   if (denied) return denied;
 
@@ -45,6 +50,9 @@ export async function PUT(request: NextRequest, { params }: { params: { id: stri
 }
 
 export async function DELETE(_request: NextRequest, { params }: { params: { id: string } }) {
+  // asks the database (the middleware only reads the role kept in the session cookie)
+  const roleCheck = await requireRole(isOwner);
+  if (!roleCheck.ok) return roleCheck.response!;
   const { error: denied } = await guard(params.id);
   if (denied) return denied;
   const removed = await (Expense.findByIdAndDelete as any)(params.id);

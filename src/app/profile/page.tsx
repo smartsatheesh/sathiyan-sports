@@ -1,6 +1,7 @@
 "use client";
 import React, { useState, useEffect } from "react";
 import { useSession } from "next-auth/react";
+import { escapeHtml } from "@/app/lib/site";
 import { useRouter } from "next/navigation";
 import MembershipFeeCard from "../components/MembershipFeeCard";
 import ReviewForm from "../components/ReviewForm";
@@ -149,7 +150,7 @@ export default function ProfilePage() {
         printWindow.document.write(`
           <html>
             <head>
-              <title>Attendance QR Code - ${profile.champId}</title>
+              <title>Attendance QR Code - ${escapeHtml(profile.champId)}</title>
               <style>
                 body { 
                   font-family: Arial, sans-serif; 
@@ -179,9 +180,9 @@ export default function ProfilePage() {
             <body>
               <div class="qr-container">
                 <h2>Attendance QR Code</h2>
-                <p><strong>ChampID:</strong> ${profile.champId}</p>
-                <p><strong>Name:</strong> ${profile.name}</p>
-                <img src="${qrCodeUrl}" alt="QR Code for ${profile.champId}" />
+                <p><strong>ChampID:</strong> ${escapeHtml(profile.champId)}</p>
+                <p><strong>Name:</strong> ${escapeHtml(profile.name)}</p>
+                <img src="${escapeHtml(qrCodeUrl)}" alt="QR Code for ${escapeHtml(profile.champId)}" />
                 <p style="font-size: 12px; margin-top: 15px;">Scan this code to mark attendance</p>
               </div>
             </body>
@@ -274,6 +275,8 @@ export default function ProfilePage() {
       const data = await response.json();
 
       if (response.ok) {
+        // The new password signed out every other device; this one is handed the new session key
+        if (data.sessionKey) await update({ sessionKey: data.sessionKey }).catch(() => {});
         setSuccess("Password changed successfully");
         setChangePassword({
           currentPassword: "",
